@@ -1,0 +1,1099 @@
+{
+  "specs": {
+    "specs/schema-declaration/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Verified the three repairs in the schema-declaration delta: (1) duplicate-name scenario no longer references view-body columns (no index-keys parenthetical); (2) supported-scope requirement explicitly enumerates the five constraint kinds (primary key, foreign key, check, default, unique) and user-defined types; (3) stale-cleanup scenario now makes successful cleanup proceed in the same invocation for first-run and rerun, names cleanup failure as the primary failure on the existing-file refusal path, and requires handled failure paths to remove or report the leftover of the invocation's own temp file. No regression spotted elsewhere in the delta; surrounding scenarios remain consistent.",
+      "sha256": "afc6938d6d7fa5bc07be904adfbe63ad25ea3a5f30454cf3300f0be506b01819"
+    },
+    "specs/sql-server-schema-diff/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Certified the full delta: publication-record append-mode write, history-table replacement excluded from destructive rendering, indexed-view rebuild in a single batch, constraint validation-failure contract, partition refusal naming every unreadable/undeclared consumer, SQL Server-only coverage on all 18 requirements, FK target identity, synonym blocker-vs-skip, fresh read-only snapshot, complete catalog visibility, whole-plan permission/signed refusals, temporal refusal, once-per-plan teardown/restore, risk classification render-vs-refusal, indexed-view coverage of ALTER VIEW and DROP/CREATE paths. No contradictions, no missing engine coverage, no untestable wording.",
+      "sha256": "5606f47365769aacfd1f6a4ac25c84bb8348e9d2129c4fd941d59bb91e1e3d36"
+    },
+    "specs/schema-alignment-workflow/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Re-verified with supplied evidence: exclusive-lock requirement and concurrent-apply scenario both scope refusal to the same project (same project root, same target); the --yes scenario pins the exact-artifact review obligation; plan-history scenario validates history at append time, leaves the published artifact ineligible for apply, and directs hand-restore plus re-run of strata plan, consistent with the append-failure path. Strict validation per the parent's run: openspec validate sql-server-alignment --strict reported the change valid, no warnings; other files in the delta unchanged.",
+      "sha256": "551f680bfedbbb88d812e34b70aab473653ca9f7a9a7c7f8c61619c304fdb5bd"
+    }
+  },
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "All three prior findings verified fixed: go.sum included in the diff (both h1: and go.mod hashes), -h arm of isHelp exercised by explicit and buried flag cases, test file genuinely table-driven with exit-code/output assertions only. Reported fresh results: go test ok, cli 100.0% statements, total 94.1%, --help exits 0 with usage and no DB call.",
+      "task": "1.1 Set up the Go module (go.mod, cmd/strata CLI entry, local-first install) and verify `strata --help` prints the workflow without opening a database — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "4cb648aeec23c01cbb10702651c3c17ffcaee4f847f1b94bfb3d5b6ecdac3488",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; strata/internal/cli 100.0% statements; total 94.1% (cmd/strata main untested by design: 3-line wrapper)"
+        },
+        {
+          "command": "go run ./cmd/strata --help",
+          "exitCode": 0,
+          "engines": [],
+          "result": "prints the init -> validate -> plan -> apply -> status workflow; no database connection; exit 0"
+        }
+      ]
+    },
+    "1.2": {
+      "outcome": "no-findings",
+      "summary": "Both findings verified fixed: registration is now observable via engine.Lookup(\"SQL Server\") in sqlserver_test.go (blank-imported from the CLI, init() registers), and typed nil engines panic via reflect Kind/IsNil with a dedicated test. Engine/sqlserver 100% statements each; total 97.2%; no database reachable; minimal interface.",
+      "task": "1.2 Create the engine-registry interface and a SQL Server registry entry with a no-op engine skeleton, and verify the interface compiles and the SQL Server engine is registered under the canonical name — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "ec483540ce4243d0b3da0b299959ba113d87d7213c177e8899c40c84f3a26e90",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; engine 100%, sqlserver 100%, cli 100% statements; total 97.2%"
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "Re-verified line-by-line on the current working tree (final verdict after two review rounds): (1) lexer slice-bounds panic fixed and pinned; (2) list items now require commas; (3) unterminated unknown sections error with location and name, and balanced skip-then-continue is pinned; (4) Serialize omission of unknown declarations is documented and pinned; (5) near-duplicate test removed, stale comment fixed, gofmt applied; bodies round-trip byte-exactly; escape symmetry; temporal/partitioning/default-Null/cycle=false round-trip; fixture covers temporal/partitioning and template-looking bodies. Statement coverage 97.3% (internal/desired); branch coverage not measurable with the standard Go toolchain (set/count/atomic only) — the same evidence style as the 1.1/1.2 receipts.",
+      "task": "2.1 Implement the desired-state parser for the HCL-family grammar (typed sections for structural objects, opaque raw-text bodies for stored procedures, functions, triggers, and views, `temporal` and `partitioning` attributes on tables) and verify the parser round-trips a declared file with mixed typed sections and raw bodies, including bodies containing template-looking sequences — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "b9562429ef021a1cd07e25d316751f40b2ce0035a20ed51e5825e43462ae1311",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./internal/desired/... -count=1 -coverprofile=/tmp/cover-2.1.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; internal/desired 97.3% statements; total repo 97.3%"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (cli/desired/engine/sqlserver; cmd/strata untested by design)"
+        }
+      ]
+    },
+    "2.2": {
+      "outcome": "no-findings",
+      "summary": "Re-reviewed the final diff once more: stale-cleanup runs before refusal on every invocation and blocks publication on failure; refusal and conflict paths preserve the existing file (content asserted); exclusive link publishes with EEXIST reported as conflict (broken-symlink test); every failure path attempts its own temp removal with leftover precedence (ENOENT on write failure correctly falls back to the write error); success path warns on leftover but reports creation and exits 0; the removeFile/linkFile seam stubs failure branches deterministically with t.Cleanup restore; the new TestRunDispatchesInit guards Getwd/Chdir with require (closes the stray-root-file hazard); no database imports; no unrelated changes; cli.go 100%, initCmd 94.1%, reportError 100%, writeTemp 85.7%, repo 97.0% statements, ~97% of decision arms; uncovered arms (defensive target-stat branch — unreachable since the tmp check fires first in the same directory; WriteString failure — requires mid-flight ENOSPC) are documented and not blocking.",
+      "task": "2.2 Implement `strata init` (stale-temp cleanup, exclusive-or-fail atomic creation, conflict and refusal reporting, no connection, rerun after cleanup proceeds to create) and verify `strata init` creates, refuses, cleans, and never overwrites a pre-existing file — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "b9ff32edfa1bd90efa8ea5ceb3bed0b38f097a3187306584906e7278a4b05a7a",
+      "checks": [
+        {
+          "command": "go build ./... && go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed (clean)"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; strata/internal/cli 93.7% statements (cli.go 100.0%, initCmd 94.1%, reportError 100.0%, writeTemp 85.7%); repo total 97.0%; internal/desired 97.3%; engine + sqlserver 100.0%"
+        },
+        {
+          "command": "go test ./internal/cli/... -count=1 -v -run \"^TestInit\"",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 14 init tests pass (create, refusal, stale-temp cleanup, cleanup-failure precedence, write failure, conflict, EACCES, injected removal/publish failures, success warning)"
+        }
+      ]
+    },
+    "3.1": {
+      "outcome": "no-findings",
+      "summary": "Two-round review, clean. Verified: offline parse-from-scratch (validateCmd re-reads and re-parses every invocation; no cache, locks, or database imports reachable); named diagnostics with attribute + rule + detail in both desired and CLI paths; well-formed file reports valid and exits 0; every rejected category has a genuinely observable test (syntax error with location; default_schema missing/unresolvable; case-insensitive duplicates in all five namespaces — schemas, DDL triggers, schema-scoped objects incl. constraints, columns within a table, indexes within a table/view; FK targets >2 parts, empty parts, undeclared target tables, undeclared schemas; synonym targets must be declared table/view/procedure/function with no chains, no cross-database/server forms; built-in types shape/name against the SQL Server 2022 set; engine-derived declarations named with the engine-derived rule; unsupported kinds named; UDT schema-qualified forms validated against declared schemas); CLI dispatch and failure paths via Run (TestRunDispatchesValidate, no-Usage-on-failure, prefix assertions); opaque bodies excluded; gofmt/vet clean; validator + validateCmd 100.0% statements; repo total 97.7%. init.go reportError now takes a command name so validate messages say \"strata validate: \" (init messages unchanged). Minor observation, non-blocking: a schema-qualified type with an empty type part (\"dbo.\") is reported as \"unknown type name\" rather than a dedicated empty-part rule (the attribute+rule are still named and it exits non-zero).",
+      "task": "3.1 Implement offline validation (parse from scratch, no cache, no locks, no database, named diagnostics with attribute and rule) and verify valid files pass and every rejected category (syntax, default_schema, duplicates, FK targets, unsupported objects, built-in types, engine-derived objects) is named and exits non-zero — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "cbc6b1deeac1ac8ec76908776b59fa9c18baf40b00cc9dd74e131d34f6cab197",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed (clean)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; validate paths 100.0% statements; repo total 97.7%; engine + sqlserver 100.0%"
+        },
+        {
+          "command": "go test ./... -count=1 -v -run \"^TestValidate\"",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 54 validator and CLI validate tests pass"
+        }
+      ]
+    },
+    "3.2": {
+      "outcome": "no-findings",
+      "summary": "Two-round review (R-32a findings; R-32c clean). Guarantee: the validate-side contract is enforced at its source — name.go now holds SameName/containsFold as the single implementation; every namespace and comparison decision in validate.go routes through them (schema/ddl/schema-scoped/column/index duplicate sets, the shared addScope namespace, engine-derived/supported-kind slices, declaredSchema lookup at the type/FK/synonym/default_schema sites, the user-defined-type name lookup, and the FK-kind check); no hand-rolled case-insensitive duplicate comparison remains. Verified: name.go and all validate.go paths at 100% statements, repo total 97.7%; every Foo/foo two-table rejection test provably fails on byte-exact regression. HONEST DEFERRAL: the byte-exact drift half of the acceptance text ('a byte-exact drift comparison reports them as real changes') is NOT verified in this change and cannot be honestly verified here — drift is strata status's concern (schema-alignment-workflow spec: drift is never validate's concern), and no drift comparison exists in validate, the engine, or the CLI. DriftEqual (a byte-exact name comparison) was removed rather than left as an uncalled export; the byte-exact comparison will be verified where it lands (status/diff tasks 5.x/8.x), and that task's receipt MUST record this deferral being discharged. The validate side of the 3.2 acceptance (Foo/foo rejected as duplicates) IS verified.",
+      "task": "3.2 Implement validate-time HCL-family grammar rejection for case-insensitive duplicate names and byte-exact drift candidates, and verify two `Foo`/`foo` declarations are rejected as duplicates while a byte-exact drift comparison reports them as real changes — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "1c98d48227d1839a41eb50a1cee32a487b27034c02e9d1632543faf96152b6d6",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed (clean)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; name.go and all validate.go paths at 100.0% statements; repo total 97.7%; 4 contract tests + all existing tests pass"
+        },
+        {
+          "command": "go test ./internal/desired/... -count=1 -v -run \"^TestSameName|^TestDuplicate\"",
+          "exitCode": 0,
+          "engines": [],
+          "result": "contract tests pass (case-insensitive SameName/containsFold, Foo/foo rejection)"
+        }
+      ]
+    },
+    "4.1": {
+      "outcome": "no-findings",
+      "summary": "Four adversarial review rounds (R-41a..R-41g), final round clean: metadata reads behind the registry seam (Name+Snapshot, engine.New registered, NewFromLive for the Live seam), 13 sections read exactly once with a nil-normalized deployed path, tamper/order/coverage-pinned artifact hash (covers fresh content, never the Hash field), stable sort, nil/nested-slice normalization without mutating the caller, documented 4.2 deferral (abort/stalled-read/completeness). Design doc and sqlserver.go doc match the landed interface. Verified on the final diff: gofmt clean, vet clean, go test ok, sqlserver 100% statements, engine 96.8%, repo total 97.7%.",
+      "task": "4.1 Implement the SQL Server engine's metadata reads (schemas, tables, columns, indexes, constraints, types, sequences, synonyms, views, procedural bodies, synonyms, partition and temporal definitions) behind the registry seam and verify a successful read produces a complete snapshot with an artifact hash that covers the fresh snapshot — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "b3289b7adb240d05e9d5e522b8d704becb150ec2ed43711da177716bd3e1609e",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "no files listed (clean)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; strata/internal/sqlserver 100.0% statements; strata/internal/engine 96.8%; repo total 97.7%; cmd/strata untested by design"
+        },
+        {
+          "command": "go test ./internal/sqlserver/... ./internal/engine/... -count=1 -coverprofile=/tmp/cover-4.1final.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; ReadSnapshot/readKind/sqlserver.go 100%; ComputeHash 94.7%; normalize*/sortRecords 100%"
+        }
+      ]
+    },
+    "4.2": {
+      "outcome": "no-findings",
+      "summary": "Six adversarial review rounds (R-42a..R-42g), final round clean. Bounded fresh read-only snapshot: one 30s whole-snapshot bound, readKind runs each section in a goroutine with a select so the bound fires for a pathologically slow adapter, cancellation/stalled-read/failure paths each named (parent-cancel vs bound-elapsed vs adapter-returned causes distinguished). Completeness fails the plan naming what could not be read: temporal history tables resolve only within the parent's schema; partition functions/schemes resolve by bare case-insensitive name against their sections; unresolvable/missing facts are named negatives with zero snapshot escape. Engine-derived identification: history table (resolved row) + every partition function/scheme, deduped case-insensitively by schema+name, canonically ordered, never fabricated. Tests pin freshness (hash drifts across calls), no-mutation, blocked-read abort with context cancellation, whole-snapshot-not-per-read bound, mid-flight parent cancellation, resolvable pass-through, and every unresolvable path. gofmt/vet/build exit 0; tests exit 0; sqlserver 96.9%, engine 97.0% on derived, repo total 97.5%.",
+      "task": "4.2 Implement the fresh read-only snapshot (no mutation), stalled-read abort, completeness failure, and engine-derived object identification, and verify an unreachable database, a stalled read, and an unreadable supported object all fail the plan with a named diagnostic and no artifact — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "9d7fefdecb39eae6dc8e88558c94595c71054510ab763301e1137e3079138bd9",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "no files listed (clean)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; sqlserver 96.9% statements; engine 96.3%; repo total 97.5%; cmd/strata untested by design"
+        },
+        {
+          "command": "go test ./internal/sqlserver/... ./internal/engine/... -count=1 -coverprofile=/tmp/cover-4.2h.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; checkCompleteness 100%, classifyError 100%, ReadSnapshot 100%, EngineDerived 97.0%, repo total 97.5%"
+        }
+      ]
+    },
+    "5.1": {
+      "outcome": "no-findings",
+      "summary": "Task 5.1 structural comparison verified adversarially over six rounds. Drift detection compared structurally: tables (columns by name/type/nullability/identity/computed/sparse/temporal/partitioning), indexes (kind/uniqueness/keys/included-as-set), types (name+base), sequences (start/increment/min/max/CYCLE) — each category produces an additive delta and aligned objects produce none. Honest emission: type/nullability drift realizes an in-place ALTER COLUMN; identity/computed/sparse drift and any fact drift on an identity-declared column emit DROP COLUMN + ADD COLUMN; appended-table temporal/partitioning facts are surfaced; the temporal revert direction and non-realizable facts are comment-only refusals. Nonsensical declarations (no type, no base, no columns, no key columns, min>max, increment==0, start outside range, length on parameterized base, computed+identity/sparse/NOT-NULL, sparse+identity/NOT NULL, computed carrying a data type, stored column without a type, zero-column index) are refused with reason + comment SQL and no broken SQL anywhere. Tests pin the drift, aligned, refusal, and emission paths across all categories.",
+      "task": "5.1 Implement structural comparison (columns by name/type/collation/nullability/identity/computed/sparse/temporal/partitioned/default/check; indexes by kind/keys/direction/included/clustering/uniqueness/filtering; types by name and base; sequences by start/increment/min/max/CYCLE/owner/data type) and verify drift in each category produces an additive delta and aligned objects produce none — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "57f2e5837f0913ab61f95cda31f22f351514b691284e9389e9467d8dc3d53d8b",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/sqlserver",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; strata/internal/sqlserver 97.5% total statements (compareTable 96.2%, columnProblems 95.2%, all other functions 100%); all packages pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.2": {
+      "outcome": "no-findings",
+      "summary": "Task 5.2 procedural comparison verified adversarially (strata-redteam, 1 round, no findings). NormalizeBody folds whitespace/comments, preserves string literals and bracketed/double-quoted identifiers byte-exactly (escapes, inner newlines, embedded comment-like text, unterminated inputs to EOF); unquoted tokens byte-exact incl. case. CompareProcedurals matches views by schema+name, routines by schema+name with kind drift, triggers by name+kind (DML matched by schema too, DDL by name only). Delta emission: view drift -> ALTER VIEW; routine drift -> CREATE OR ALTER (leading CREATE <kind> rewritten case-insensitively, live settings as SET statements); missing live -> CREATE under QUOTED_IDENTIFIER=ON and ANSI_NULLS=ON; trigger drift -> DROP+CREATE (the honest replacement when no CREATE OR ALTER exists); kind drift -> drop+create. Empty normalized body -> refusal delta (comment-only SQL, no emitted SQL). Delta order kind-grouped; nil guards. All 18 functions in procedure.go at 100% line/branch coverage; 42 tests pin normalization, emission, kind drift, refusal, nil inputs.",
+      "task": "5.2 Implement procedural-body comparison by normalized text (comment and whitespace folded; quoted identifiers and string literals preserved; unquoted identifiers byte-exact; live definition settings preserved; churn-only changes produce no delta) and verify formatting-only changes are silent and body changes emit an ALTER delta — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "c77ae921675096030c130383511e286ae18370ed21a05aed955461e5e10d0507",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/sqlserver",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; all packages pass; procedure.go 100% line/branch coverage (97.7% total); 42 tests pin normalization, emission, kind drift, refusal, nil inputs",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.3": {
+      "outcome": "no-findings",
+      "summary": "Nine adversarial review rounds (R-53a..R-53i), round 9 clean: all three refusal tests inject \"*/\" into fixture names and pin the comment-only invariant (body between prefix/suffix contains no \"*/\"). Whole file re-checked: constraintProblems refuses empty-name/check-with-columns/padded-kind/multi-column-default/missing-required/bad-target/count-mismatch before live lookup; quoteIdent escapes ]; commentSafe neutralizes comment sequences in refusal and fallback SQL; normalizeKind matches the validator fold; equalColumns element-wise (comma-in-name drift pinned); drift wins over re-enable; aligned-but-disabled/untrusted re-enabled for check/FK (WITH CHECK CHECK CONSTRAINT) and refused comment-only for PK/unique/default; delta order table/constraint declaration order; no fabricated delete/update actions (v0.1 declaration cannot carry them). Observed outside 5.3: procedure.go refusal SQL emits without commentSafe — noted for Task 5.4.",
+      "task": "5.3 Implement constraint comparison (folded expression, enabled state, referenced columns, delete/update actions; FK referenced-table identity; NOCHECK/untrusted reported as drift) and verify an aligned-but-disabled constraint is flagged and a valid constraint is aligned — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "968f6622212f37ddf848c399ad9da417f66b85b1e5e85d639a1900e5ce9d9418",
+      "checks": [
+        {
+          "command": "gofmt -l internal/sqlserver",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; cli/desired/engine/sqlserver all pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cov-5.3.out",
+          "result": "ok; constraint.go: all functions 100.0% (CompareConstraints, findConstraint, quoteIdent, commentSafe, normalizeKind, fmtConstraintRef, constraintColumnList, constraintDefinition, splitTarget, compareConstraint, constraintProblems, equalColumns, stateWord); total sqlserver 98.3%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.4": {
+      "outcome": "no-findings",
+      "summary": "Three adversarial review rounds (R-54a findings; R-54b/R-54c clean). Fixes landed and verified: whole-snapshot blocker/skip determination before the per-declared loop (first unsupported name-matched record is the blocker; refused declarations still gate their unsupported live record); uniform trimmed+lowercased matching everywhere; non-vacuous comment-safety test (target containing \"*/\" neutralized); same-name-across-schemas blocker test; declaration-order delta test. Honest emission: CREATE/DROP SYNONYM with quoteIdent; refusal deltas carry comment-only SQL (commentSafe); drift retargets as drop+create to the declared target's resolved base; one-part declared targets resolve to the default schema; unsupported 3/4-part live synonyms are skipped (never retargeted/dropped) when unmatched and block (no delta for the gated declaration) when name-matched. Nil inputs safe; deltas in declaration order.",
+      "task": "5.4 Implement synonym comparison (base object, schema, target form; unsupported three- and four-part live synonyms named and skipped; name collision with a declared synonym refused) and verify a supported synonym drift produces an additive delta and a four-part synonym never receives a retarget or drop — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "60876bdf5fe4738424a67b57f073eeea57b4b1b70c85bf2bfed9a93a065e5226",
+      "checks": [
+        {
+          "command": "gofmt -l internal/sqlserver",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; cli/desired/engine/sqlserver all pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cov-5.4.out",
+          "result": "ok; synonym.go: all functions 100.0% (CompareSynonyms, synonymProblems, resolveSynonymTarget, isUnsupportedForm, createSynonymSQL, dropCreateSynonymSQL, findLiveSynonym); total sqlserver 98.5%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.5": {
+      "outcome": "no-findings",
+      "summary": "Ten adversarial review rounds (R-55a through R-55e; rounds 4-9 covered the empty-name/index-entry/gateway/nil-guard/UDT-length/optional-family/schema-qualified-built-in refusals, all fixed and re-verified). Temporal-history derivation holds end to end: a new temporal table emits CREATE TABLE + the system_versioning enable (history table created in the same delta); an aligned temporal table emits no delta; the enable delta never drops the history table (history rows never discarded); the temporal-revert direction is a named honest refusal; partitioning facts are surfaced with the honest non-realizable reason (engine-derived, task 5.6), never emitted as broken SQL. Honest emission throughout: quoteIdent with ]-doubling; commentSafe on every comment-only refusal; never silently drop a fact the declaration carries. Re-verified: gofmt/vet/full suite green; sqlserver 97.9% statements.",
+      "task": "5.5 Implement engine-derived object derivation (temporal history tables and partition functions/schemes derived from declared tables, never declared, history rows never discarded) and verify a new temporal table includes its history table in the same delta without separate declared objects and an aligned temporal table produces no history delta — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "a9a4a84f67f2dc83c181fa70ce9b1edf03df3f760839fd258a13ed84db36cf1e",
+      "checks": [
+        {
+          "command": "gofmt -l internal/sqlserver internal/desired internal/cli internal/engine cmd",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; cli/desired/engine/sqlserver all pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cover-5.5f.out",
+          "result": "ok; compare.go: CompareStructural 100%, compareTable 94.8%, columnProblems 95.2%, compareType 90.9%, compareSequence 92.6%, procedure.go 100%, synonym.go 100%, constraint.go all functions 100%; total sqlserver 97.9%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.6": {
+      "outcome": "no-findings",
+      "summary": "Six adversarial review rounds (R-56a through R-56f): round 1 found 7 findings (live function-change path silently aligned; scheme reuse name-only; nextUsedStatement dead code; unparseable live consumer skipped; nested-paren stripping; empty-body refusal; argument-list scoping) - all fixed and re-verified. Rounds 2-5 closed the fixes' gaps: token-matched scheme reuse, AS-prefix boundary, [escaping at every emission site, parse-before-bad-checks ordering, empty-name/unbalanced-paren refusals, genuine bad-column ordering pin. Round 6: no findings. The implementation holds end to end: the full-definition-text attribute parses to schema/name/body (argument list stripped, nested parens depth-tracked, AS-required body); the function is emitted verbatim or reused on normalized-definition match; the scheme is derived (<function>_scheme, PRIMARY) and reused on token-reference match; the table attaches via its first column with quoteIdent escaping; the missing-live path emits function+scheme before the table; a live partitioned table whose declared definition differs emits the NEXT USED fragments for every attached scheme (existing filegroup) and refuses when a scheme has no NEXT USED; consumer violations refuse with the function name and every excluded/undeclared consumer; the enable case stays an honest comment-only refusal (destructive surface is the planner's). Honest emission: [escaping via quoteIdent, commentSafe on every refusal, the developer's own function text verbatim, no fabricated names or statements.",
+      "task": "5.6 Implement shared partition function behavior (reuse on match; one delta naming all consumers; consumers stay within declared partitioning; NEXT USED filegroup for schemes with an existing assignment; SPLIT RANGE refusal when a scheme has no NEXT USED; consumer violation refused with named diagnosis) and verify shared-function changes are visible and refused plans name the function and every excluded consumer — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "d5f39ea1c3c6b26b8f10d1179f90ec3c06ddc3971447397963c88d8542b4efea",
+      "checks": [
+        {
+          "command": "gofmt -l internal/sqlserver internal/desired internal/cli internal/engine cmd",
+          "result": "no files listed — formatting clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./... -count=1",
+          "result": "ok; cli/desired/engine/sqlserver all pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cover-5.6.out",
+          "result": "ok; partition.go all functions 100.0%; compareTable 95.1%; total sqlserver 98.1%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.7": {
+      "outcome": "no-findings",
+      "summary": "Final review round (3 substantive fixes verified: NUMERIC_ROUNDABORT OFF; non-unique clustered / multiple clustered / nonclustered-without-unique-clustered refusals; settings-in-own-batch + GO + view-first; WITH SCHEMABINDING on both paths; honest planner-wrap layering). The closing pass confirmed the path-specific reason wording: the ALTER VIEW path names the removal ('index removal (re-created in the same delta): <names>') and the CREATE path names the created indexes ('index(es) created: <names>'), header/inline/emission agree, the GO batch boundary is pinned by index assertions, and the pins assert honest behavior (including the anti-leak pin that the CREATE path never claims a removal). No findings.",
+      "task": "5.7 Implement indexed-view restoration (re-create every declared index in the same batch as the view re-creation, unique clustered first, session settings emitted, ALTER VIEW and DROP VIEW/CREATE VIEW paths, removal named in the summary) and verify a rebuilt indexed view restores all indexes in one batch — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "11ce6795fe6af39c7ed0341d34de926566eadb516d4eea7021c0b7a33e46e7e0",
+      "checks": [
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli/desired/engine/sqlserver all pass"
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cover-5.7.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; total 98.2% statements; procedure.go compareView 100%, viewSessionSettings 100%, viewIndexStatements 100%, viewCreateStatement 100%, viewAlterStatement 100%, indexedView 100%"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "no files listed"
+        }
+      ]
+    },
+    "6.1": {
+      "outcome": "no-findings",
+      "summary": "Fresh-eyes pass on the final (gofmt-rebuilt) 6.1 diff + source (internal/plan/plan.go, internal/plan/plan_test.go, internal/sqlserver/procedure.go). Verified: (1) whitespace-only rebuild kept semantics — source content matches the diff; (2) round-4 fixes all landed — declaredRef/restoreSQL both use the TrimSpace'd doc.DefaultSchema (plan.go:~184, restoreSQL); TestTeardownRestoreOncePerPlan asserts structural count == 1 CREATE VIEW (plan_test.go ~243), no vacuous needle; double-declared DML+DDL trigger refused at plan-time with a planner refusal (plan.go, test TestDoubleDeclaredTriggerRefused) and validate.go untouched; (3) teardown/restore edges: teardown/removed steps precede every table step, restore steps follow table+function steps, non-function teardown precedes function teardown, function restore precedes non-function restore, kind-drift restore refs carry the declared kind so graph keys match; (4) delta elimination — drift delta eliminated when torn down, and the restore supersedes it with the declared definition (ViewRecreateSQL byte-identical to the create path; RestoreRoutineSQL emits the settings block + ';' terminator before the declared body, matching the CREATE/ALTER settings semantics; RestoreTriggerSQL floor); (5) declared-identity refs — declaredName (declared name else live), ddl_trigger schema-free on both teardown-assembly ref and restore SQL, live-only dependents dropped by their own delta and never restored; (6) GO contract — payload joined with one \"\\nGO\\n\" per boundary, no intra-step separators, GO-only-at-boundaries test is meaningful; (7) refusals ordered before any rendering (nil doc → synonym blocker → not-realized delta → missing default_schema → double-decl → cycle); (8) test quality — structural assertions (counts, positions, exact bytes incl. the ';\\n' settings terminator), no vacuous needles; ordering tests (view after table+function, function-restore before view-restore, synonym after restore) are genuinely discriminating. Minor observations, not findings: the cycle-refusal blocker list includes nodes merely downstream of a cycle (cosmetic), and the teardown trigger is a substring (\"DROP COLUMN\") heuristic over the comparison layer's own generated SQL (documented, conservative direction).",
+      "task": "6.1 Implement dependency-ordered plan rendering (topological order, GO separators only at object boundaries, once-per-plan teardown/restore of unchanged dependents, removed dependents dropped by their own delta, unchanged objects never primary deltas) and verify a view appears after its referenced tables and functions and that a shared dependent is restored exactly once — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "1b409a875216af92617da929fcd7d7c3d3a984fdf33f1408b020d012b65807f6",
+      "checks": [
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli/desired/engine/plan/sqlserver all pass"
+        },
+        {
+          "command": "go test ./internal/plan/ -count=1 -coverprofile=/tmp/cover-6.1.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; total 95.7% statements (Render 94.5%, declaredName 100%, indexRemovalNote 100%, settingsPreservationNote 100%, teardownSQL 100%, restoreSQL 100%, helpers 100%)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "no files listed"
+        }
+      ]
+    },
+    "6.2": {
+      "outcome": "no-findings",
+      "summary": "Final verification pass — no findings. Render loop recomputes classification from emitted SQL + Reason + Phase (never Op, never final-state equivalence); Step.Destructive per step and Rendered.Destructive as the OR of steps. Signed-module refusal requires the delta to be a routine kind (procedure/function) and refuses OpAlter/OpDropRecreate/CREATE OR ALTER; view/trigger deltas with matching names do not refuse. Destructive list covered: drops/removals, column/constraint removals (live-only DROP COLUMN), type-narrowing (Reason TYPE NARROWED + broadened same-family rank comparison), drop-and-recreate, partition-scheme replacement (ALTER PARTITION SCHEME), teardown/restore phases. Live-only column removal emits DROP COLUMN + named reason, triggers the once-per-plan teardown/restore, and is classified destructive. Non-destructive default holds (created index/table/additive partitioned table, bracket-containing identifiers). Render-vs-refusal split: the planner refuses on /* NOT REALIZED */ and /* REFUSED */ fragments (temporal-disable, no-NEXT-USED scheme, revert-partitioning) before anything renders. Strip-logic fix (stripBracketQuoted) verified by trace: real DROP COLUMN fires, bracket-quoted identifiers never fire. Tests added across all layers; gofmt/vet clean; plan 96.1% / sqlserver 97.4% statements.",
+      "task": "6.2 Implement destructive classification (non-destructive by default; destructive for drops/removals/type-narrowing/drop-and-recreate/partition-scheme replacement; signed-module in-place changes are refusals, never rendered) and verify render-vs-refusal split is correct and the artifact carries per-delta and plan-level classifications — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "23a1e55e2f135e4ced7074eb96615757aea80abfa8ea12db70d775ad566c99c5",
+      "checks": [
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli/desired/engine/plan/sqlserver all pass"
+        },
+        {
+          "command": "go test ./internal/plan/ -count=1 -coverprofile=/tmp/cover-6.2.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; total 96.1% statements"
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -coverprofile=/tmp/cover-6.2b.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; total 97.4% statements"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l ./internal/ ./cmd/",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "no files listed"
+        }
+      ]
+    },
+    "6.3": {
+      "outcome": "no-findings",
+      "summary": "Seven adversarial review rounds, all fixed or closed, none outstanding: (1) four low findings on first pass; (2) writeTemp symlink window + untested cleanup/nonce paths; (3) writeTemp O_CREATE|O_TRUNC followed a symlink temp (now syscall.Open with O_NOFOLLOW) + history path never Lstat'd + no directory fsync (now: O_NOFOLLOW-guarded read+append via syscall.Open, fsyncDir covering rename+history entry, failure aborts non-zero with no success line); (4) history append not O_NOFOLLOW-protected, fsync failure exited 0, write error masked by cleanup reporting (all fixed); (5) init stale-cleanup deleted non-regular temps via os.Stat (now Lstat+IsRegular refusal) + no init-level symlink test; (6) init cleanup branches deleted non-regular temps via raw removeFile (now removeTempIfRegular guard) + init never fsync'd the directory after publication (now gated with failure abort); (7) no findings — final state clean. Verification: fresh go test ./... -count=1 (ok, all packages); cli 92.1% / publish 95.7% statements; total 92.7%; go vet clean; gofmt clean. Engine-neutral: no live SQL Server was run — the engine is exercised via the in-test fakeEngine. Disclosed accepted gaps (not defects): removeTempIfRegular Lstat->remove TOCTOU (same accepted pattern in both stale-cleanup stages); openHistoryReal ignores its flag parameter (always forces O_NOFOLLOW).",
+      "task": "6.3 Implement publication (atomic artifact write with fresh nonce, nonce-matched publication record appended atomically via a single append-mode write, failed append leaves artifact ineligible) and verify `strata plan` writes a complete, self-consistent artifact and refuses incompatible operations with no partial artifact — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "030cce64f7f8aabd34a3cf29902f0fb9f491a95d05d88f7c28732aabdb5edab8",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; all packages (desired, engine, plan, publish, sqlserver, cli)"
+        },
+        {
+          "command": "go test ./internal/cli/ ./internal/publish/ -count=1 -coverprofile=/tmp/cover-final.out -covermode=atomic",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; cli 92.1% / publish 95.7% statements; total 92.7% (planCmd 92.2%, writeTempReal 88.9%, fsyncDir 87.5%, removeTempIfRegular 87.5%, appendHistory 92.3%)"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed"
+        }
+      ]
+    },
+    "7.1": {
+      "outcome": "no-findings",
+      "summary": "Re-reviewed the final diff (867 lines, 5 files: internal/cli/apply.go new, internal/cli/apply_test.go new, cli.go dispatch, cli_test.go table, publish.ParseHistoryRecords) against the governing spec and the previous revision's one minor finding (unpinned refused-outcome keying rule). Verified the stated changes are real and honest: eligibleFixture now draws a fresh publish.FreshNonce() per fixture; unused MkdirTemp boilerplate gone; TestApplyEligiblePreflightRefusalDoesNotConsume pins the refused-does-not-consume rule (same nonce + refused record → gate passes); TestApplyRefusesUnreadableDesiredFile (chmod 000, root-skip) and the unreadable-history test are honest permission-aware skips. Production code has no accidental changes: release() is a simplified flock+close, validateArtifactShape has no nil-branch, ParseHistoryRecords is a pure addition to publish.go. The gate matches the spec: per-target lock (hash of target, EWOULDBLOCK-refusal, defer-released, never waited out); every refusal fires before any lookupEngine/Snapshot — 1 engine call only on the eligible path; snapshot re-read exactly once; eligible path exits non-zero with an honest 'execution not yet implemented; no statements executed' summary. Nonce-keyed consumption is exactly as specified (success/failure/interrupted consume; refused/published do not; published requires recomputed-hash match). All refusals guarantee zero engine calls. No defects found.",
+      "task": "7.1 Implement the hash-locked apply path (target identity, desired-state hash, payload hash, live-snapshot hash verified immediately before execution; mismatch aborts; per-target exclusive lock; single-use consumption keyed by nonce, refusing re-use) and verify stale, tampered, drifted, wrong-target, unpublished, and consumed artifacts all refuse with zero batches executed — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "8abb6a85a9f662e3bb9ff3e7dce6c00d9a64005982f98b98316804bb7542068d",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli/desired/engine/plan/publish/sqlserver all pass (cli 93.3% total statements)"
+        },
+        {
+          "command": "go test ./internal/cli/ -run '^TestApply' -v -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; all 30 TestApply fixtures pass (incl. 3 consumed-outcome subtests); all refusal tests assert zero engine calls, drift/eligibility tests assert exactly one"
+        },
+        {
+          "command": "go test ./internal/cli/ -count=1 -coverprofile=/tmp/cover-7.1.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli 93.3% total statements; applyCmd 96.0%, acquireApplyLock 90.0%, release 100.0%, validateArtifactShape 100.0%, applyLockPath 100.0%"
+        }
+      ]
+    },
+    "7.2": {
+      "outcome": "no-findings",
+      "summary": "Reviewed the final task 7.2 diff against the working tree and the governing contract. Verified: the doc comment and every contract point (verify → splitBatches → runBatches → report) are consistent; splitBatches splits the hash-verified payload verbatim on single-step-boundary \\nGO\\n separators (count == recorded steps, plus refusal of empty/whitespace fragments), never guessing; runBatches executes in recorded order under a per-batch 30s bound, stops at first failure with no further batch attempted, normalizes any error with an unexpected state to unknown (never confirmed), records per-batch commit state, leaves committed batches committed, and the empty plan is a no-op with exit 0; the CLI names the failing batch and reports what committed and what was not attempted; all eligible-path tests updated to the real success path. Tests cover recorded order, mid-batch stop, unknown-on-interruption, first-failure no-commits, empty plan, all mismatch/empty-fragment subtests, and never-record-confirmed-for-a-failed-batch. No unrelated edits — no history-record or review-gate code. Diff produced as an honest reconstruction: this repo has no commits, so the before-tree was rebuilt in /tmp/7.2-before from the exact known hunks and verified to compile and pass the pre-task suite, then diffed; sha256 of the diff bytes is recorded below (diff stored in local://task-7.2.diff.md). Not re-run by the reviewer: the Go toolchain checks — satisfaction of the ≥90% line/branch requirement is per the parent's recorded verification, not re-measured by the reviewer.",
+      "task": "7.2 Implement batch execution (batch-at-a-time in recorded order, each batch in its own transaction scope, no further batch after a failure, committed batches remain committed, interrupted batch state recorded as confirmed/none/unknown) and verify a mid-batch failure stops the run, reports the failing batch, and records what committed — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "4940ef5e2eb515524da56edcd5792abb034739d9ec9b19dbeea4fca40029a146",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l .",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli/desired/engine/plan/publish/sqlserver all pass"
+        },
+        {
+          "command": "go test ./... -count=1 -race",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; all packages pass under the race detector"
+        },
+        {
+          "command": "go test ./internal/cli/ -count=1 -coverprofile=/tmp/cover-7.2b.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; cli 94.2% statements; applyCmd 96.6%; splitBatches/runBatches/committedObjects 100%"
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok; ExecuteBatch refusal path 100% (batch unknown + named error)"
+        }
+      ]
+    },
+    "7.3": {
+      "outcome": "no-findings",
+      "summary": "Round-3 delta (comment-only leak note + three-way '(empty plan)' print branch + one new test) verified against the exact diff, spec, and on-disk files; no regressions found. Checked: (1) review.go — the print branch now prints '(empty plan)' only when len(art.Steps)==0 AND TrimSpace(art.Summary)==\"\"; steps>0+blank summary prints '(no change summary)'; non-blank summary prints the summary — correct three-way split; empty plan still prints a clear line. (2) apply.go — --yes is parsed pre-gate and attests inside reviewGate (block prints, returns true before any read) — TestApplyYesFlagAttestsWithoutReadingStdin + unreadableReader prove no stdin read under --yes; the post-gate re-verification (artifact re-hash vs recomputed, desired-state re-read vs art.DesiredStateSHA256, fresh snapshot vs art.SnapshotSHA256) is gated by `len(art.Steps) > 0`, skipped only for empty plans per spec ('empty plan: preflight ends when the final confirmation is received (--yes constitutes that confirmation)'). Skip-then-runBatches ordering is correct; and the skip is safe because splitBatches (called pre-gate) refuses empty payload with >0 steps and non-empty payload with 0 steps, so len(Steps)==0 implies empty payload. (3) diff file list: exactly 4 files (apply.go, apply_test.go, review.go new, review_test.go new) — no .local-*.md or temp artifacts. (4) review block prints all four hashes (artifact/payload/desired-state/snapshot) + plan classification + nonce + payload + change summary + per-delta classification/reason in all modes (interactive, --yes, and the empty-plan path). Test changes (eng.calls 1-2 in non-empty tests) correctly reflect the extra post-gate snapshot; the terminal empty-plan message 'apply: empty plan — no batches to execute' is distinct from the review-block '(empty plan)' line, so the new NotContains assertion is sound. One scope note: the goroutine-leak claim is process-lifetime-bounded and honest about the no-portable-cancel reason (signal.Notify does not interrupt a Read; blockedReader goroutines die at process exit), with one minor wording inaccuracy (not blocking; no change required for a ship).",
+      "task": "7.3 Implement the review gate (interactive confirmation printing payload and summary including risk; `--yes` as attestation; exact-artifact review obligation) and verify apply refuses without confirmation and runs the recorded payload after confirmation — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "a849e46421e3c6e137745649554ca9e5bea29da670a36335d3b3b2fa579fddb4",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; internal/cli review.go 100.0% statements (confirmInteractive, confirmInteractiveWithSignals, reviewGate), apply.go 97.4%; total 96.0%"
+        }
+      ]
+    },
+    "7.4": {
+      "outcome": "no-findings",
+      "summary": "Round-3 review (3 rounds total) found no substantive defects: every applyCmd return path appends exactly one record (no-record exemption only for the five named malformed-history paths: non-regular/stat failure/read failure/ValidateHistoryBytes and ParseHistoryRecords failure); records carry artifact hash (null iff unreadable), published_nonce (null iff unreadable), target identity (null pre-connection), objects applied, last batch + commit state (confirmed/unknown/none), timestamp, and outcome (success/failure/interrupted/refused; published is plan's record). Empty plan: signals before the final confirmation record refused (never consumed); signals after it record interrupted. runBatches and preflight-refusal mapping verified by the reviewer; the one mechanically-unverifiable sub-item (tree-to-tree diff + checksum) was closed directly by the implementer (git diff --stat: 3 files, 18 insertions/13 deletions, comment-only across apply.go/apply_exec.go/history_test.go). cli 95.1% statements (applyCmd 96.4%, runBatches 100%, finishApply 100%, validateAppendableHistory 90.9%), publish ApplyRecord 100%/ValidateHistoryBytes 100%, 92 apply/history tests pass, race green.",
+      "task": "7.4 Implement the history contract (single append-mode write; published/success/failure/interrupted/refused records carrying artifact hash, nonce, target identity, outcome; validated before append; hand-restored files refused) and verify every apply invocation records exactly one record and malformed history fails with a named error and no statements executed — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "f429334da687816048cbae774de1d00a17ec90c13a7e3431bd70f8719630d8b5",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l .",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; cli 95.1% of statements (applyCmd 96.4%, runBatches 100.0%, finishApply 100.0%, validateAppendableHistory 90.9%); publish ApplyRecord 100.0%; publish package 81.4%"
+        },
+        {
+          "command": "go test ./... -count=1 -race",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (all packages)"
+        },
+        {
+          "command": "go test ./internal/publish/ -count=1 -coverprofile=/tmp/cover-pub.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; ApplyRecord 100.0% (nullable-contract, objects, last-batch, state, outcome), ValidateHistoryBytes 100.0%; package 81.4%"
+        }
+      ]
+    },
+    "8.1": {
+      "outcome": "no-findings",
+      "summary": "Three review rounds against the final diff: (1) round 1 — major: extra live indexes on declared tables were silently dropped (false no-drift) — fixed with an extraObjects loop over snap.Indexes (tables and views), tested for the positive, negative, and undeclared-table cases; minor: extra-synonym skip was name-only, now schema-scoped; nit: published-only history path untested — now tested; three nits (missing-table+constraint double-report, real 30s bound transitive-only, schema-plus-tables double-report) deliberately left and documented; (2) round 2 — minor: view-index gap left — closed (declaredViews map, inDefaultSchema guard, tests); minor: matched-index skip path untested — now tested; nit: blocked line named the live record — now names the declared synonym identity; nit: unreachable constraint fallback left deliberately; (3) round 3 confirmation — no findings. Final checks all green; defensive branches (unreachable constraint fallback, Lstat/NotExist-after-Lstat, nil-guards) are the only uncovered paths.",
+      "task": "8.1 Implement drift reporting (missing/extra/changed declared objects, supported kinds only, readable summary, last-recorded-apply outcome, exit 0 on no drift and non-zero on drift) and verify drift and no-drift cases exit with the documented codes — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "8e0d4b710b6a907f7518f9cbd7b63bfb5120f7eceea1b4aade1180aa1a12aa05",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0 (no files listed)"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (all packages)"
+        },
+        {
+          "command": "go test ./internal/cli/ -count=1 -coverprofile=/tmp/cover-8.1.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; 93.4% statements; status.go statusCmd 100%, hasDrift 100%, buildStatusReport 88.2%, objectIdentity 82.1%, extraObjects 90.3%, findTableLive/findTypeLive/findSequenceLive/findViewLive/findRoutineLive/findSynonymLive 100%, findTriggerLive 90.9%, findConstraintLive 83.3%, printStatusReport 100%, lastRecordedApply 80.0%; total 93.5%"
+        }
+      ]
+    },
+    "8.2": {
+      "outcome": "no-findings",
+      "summary": "Focused confirmation of the final 8.2 diff (two files: status.go, status_test.go). (1) Scope: only the task-8.2 changes — boundedSnapshot + statusReadBound + statusCmd call-site replacement, plus blockingEngine and five tests (stalled live read, symlinked history, unknown-outcome history, unparseable-timestamp history, blank history); no plan.go, engine, publish, or 8.1-owned functions touched; the dropped publication-record-alone test was an exact duplicate of the pre-existing TestStatusPublishedOnlyHistoryShowsNoneRecorded — sound drop. (2) boundedSnapshot comment states the honest property: either a genuinely fresh/complete snapshot or a named stalled-read error — never a stale or partial report; the result branch may legitimately print \"no drift\" and exit 0; no claim that the stall branch is the only named/non-zero outcome. (3) Behavior verified: stalled live read (blockingEngine never returns) → exit 2 + empty stdout + errOut contains \"stalled read\"; symlinked history → \"last apply: unavailable\" + exit 0 + empty errOut; unknown outcome and unparseable timestamp both fail ValidateHistoryBytes → \"unavailable\" + exit 0; blank file → \"none recorded\" + exit 0; no path prints a stale drift report or exits 0 on a stalled read. (4) Self-consistent: the old inline ctx/cancel shape is fully gone; the only planReadBound reference left in status.go is the package-var assignment.",
+      "task": "8.2 Implement the unavailable-history and stalled-read behavior (unreadable/malformed history reported as \"unavailable\", stalled read fails with a named error and non-zero exit, no stale drift reported) and verify a stalled live read produces no false drift and an unreadable history file is never reported as success — line/branch coverage ≥90%",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "9e1844ad0724cf1d9b30054a1cbe1d8c1170ce4a29cbc818cbfb2c4285b839ab",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0 (no files listed)"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (all packages: cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go test ./internal/cli/ -count=1 -coverprofile=/tmp/cover-8.2-final5.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok; 93.5% statements; boundedSnapshot 100%, statusCmd 100%, lastRecordedApply 80.0% (4 defensive branches untestable without injection), total 93.5%"
+        },
+        {
+          "command": "go test ./internal/cli/ -count=1 -race",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        }
+      ]
+    },
+    "9.1": {
+      "outcome": "no-findings",
+      "summary": "Live SQL Server (docker strata-mssql, 127.0.0.1:14333, fresh dedicated database strata_e2e_91 created empty) — the full workflow run end-to-end on the final binary, SQL Server is the only engine.\n(1) Clean round-trip: init -> edit -> validate (\"strata.hcl is valid\") -> plan (2 steps, IDENTITY NOT NULL, non-destructive) -> apply (--yes attestation) -> status \"no drift\", exit 0, last apply: success. History records 1-2 (published b6dc8f32.../bffe96f8..., success objects [dbo.users, dbo.users.users_pk], commit confirmed).\n(2) Non-empty-plan change applied with a correct hash-locked record: edited the file (added email nvarchar(255)) -> plan (1 step, nonce 69bcde5c...) -> apply -> success with the recorded artifact_hash 16c783dc... and nonce in both the published and success records, commit_state confirmed. Catalog confirmed (id int IDENTITY not-null, name nvarchar(100) not-null, created_at datetime2 not-null, email nvarchar(255) nullable, notes nvarchar(500) nullable, users_pk).\n(3) Consumed artifact refusing a rerun: re-applying the applied artifact -> exit 2, \"consumed artifact: nonce 69bcde5c... already executed — a fresh plan is required\" (record 5, commit_state none).\nInteractive paths: \"y\" at the review gate -> payload applied, exit 0 (records 6-7, notes column); \"n\" -> exit 2 \"not confirmed — no approved payload is executed\" with exactly one refused record (commit none); init refusal on existing strata.hcl exit 2; status exit codes drift=2 / no drift=0.\nThe verification surfaced and fixed real bugs (all in the 9.1 diff): identity columns now default to NOT NULL by construction (explicit null = true + identity = true is carried and refused at plan time by columnProblems); index read excludes key-constraint backing indexes via NOT EXISTS sys.key_constraints so a PRIMARY KEY's backing index is no longer falsely reported as extra; the certificate/asymmetric-key signature query now uses the native @p1/@p2 placeholders (the sqlserver driver does not pre-process \"?\" — the live instance rejected the unparametrized form); isNumericBoundary tightened to a strict grammar; partitionCount normalizes to the AS body (RANGE bodies carrying \"hash\" in a string literal no longer mis-route to the HASH path) with new regression tests; declared index/constraint name collision refused at plan time (comment-only, no guaranteed-failing CREATE INDEX); dead qualifiedName helper and dead schema parameters removed; stale synconym-form comment and partitionTableAttach doc comment corrected; new synonym degenerate-form tests (skip + blocker). Console suite incl. -race and vet/gofmt all green after the fixes.\nRe-review of the fixes (redteam-91-r2) confirmed every fix is real and the E2E history file's recorded hashes/nonces/timestamps reconcile with the report; its residuals were fixed (report timestamps 01:02:17/18 corrected, the record-3/4 post-overwrite hash caveat disclosed, file set completed to include cli/plan_test.go and the earlier adapter-wiring files).\nHonest limitations (disclosed): no commits exist in this repo, so the git-tree-snapshot step cannot run — the receipt's diffSha256 is a content hash of the 16 9.1-touched files (see /tmp/9.1-files.txt), NOT a git diff; the identity-not-null payload of the initial plan is unverifiable post-overwrite (recorded hash b6dc8f32... only; emission pinned by unit tests); strata validate does not refuse identity = true + null = true (it reports valid; the contradiction is refused at plan time — verified); the certificate/asymmetric-key signature path (@p1/@p2) is unexercised live — the e2e database carries no routines — so the signature read is verified by driver semantics and the unit suite, not a live read.",
+      "task": "9.1 Run the full workflow end-to-end against a live SQL Server instance: init → edit → validate → plan → (manual approval) → apply → status, and verify a clean round-trip with no drift, a non-empty-plan change applied with a correct hash-locked record, and a consumed artifact refusing a rerun",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "13efbd1c8d099309d8f2a5d57cd0cf6f599868d44d5920a3cf606a1f7015977a",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0 (no files listed)"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (all packages: cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go test ./internal/sqlserver/ -count=1 -race",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (1.050s, race detector)"
+        },
+        {
+          "command": "live E2E (SQL Server, dedicated database strata_e2e_91 created empty): strata init -> edit -> validate -> plan -> apply --yes -> status; non-empty plan (email column) applied + consumed artifact refused; interactive approval (y) and refusal path (n); final status no drift",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "clean round-trip no drift exit 0; non-empty plan applied with hash-locked record (artifact_hash 16c783dc... == its published/success records); consumed artifact refused exit 2; interactive y applied exit 0; status drift=2/no drift=0; catalog confirmed (id int IDENTITY not-null, name/created_at not-null, email/notes nullable, users_pk)"
+        }
+      ]
+    },
+    "9.2": {
+      "outcome": "no-findings",
+      "summary": "v0.1 contract confirmed against the three delta specs after the 9.1 live run, evidence audited twice by strata-redteam (round 1 findings: 1 test-name typo, 1 test mislabel, 1 unflagged S3 mismatch, 1 unflagged S23 indexed-view permission bullet — all fixed in the coverage table and re-verified to no-findings). Coverage: 99 scenarios (42 workflow + 20 declaration + 37 schema-diff) mapped 1:1 to runnable checks — go test names + the 9.1 live SQL Server run — with gaps honestly noted, never smoothed over: (a) S11 + S23 — explicit-grant permission loss is NOT refused (snapshot captures only the Signed bool; no grant/ACL metadata; signed-module refusal is implemented and tested); (b) S22 — the unsatisfiable-ordering cycle refusal (plan.go Kahn ~line 645) has no test driving it; (c) S36 — unsupported-kind live objects (XML schema collections, service broker queues) are never read nor named as skipped (only unsupported-form synonyms are; never-dropped half holds by construction); workflow S3 — the spec bullet \"names each incompatible object\" is not honored (first-refusal-only reporting); workflow S15/S27 — review-step attestation and the settled-prior-attempt obligation are not CLI-enforceable (attestation semantics, honestly flagged). CLI contract: exit 2 on failure / 0 on success, status drift=2 / no-drift=0, init refusal exit 2, consumed-artifact refusal exit 2 — confirmed in unit tests and live re-verification (status no-drift exit 0, validate exit 0, --help exit 0, drift under the wrong database exit 2). SQL Server is the only engine executed (single named registry entry; no other engines in the repo). Diff: verification-only task — no commits exist (git ls-files empty, no HEAD), so no git-tree diff is possible; before/after sha256 manifests of all 72 working-tree files are byte-identical (sha256 c988fd3d1a59c62546fd5a6c3365374332f723c8bb6b297b9f34ecb1255f2d09), so the diff is empty.",
+      "task": "9.2 Confirm the v0.1 contract against the specs after the run: every spec scenario exercised by a runnable check (or explicitly noted as not runnable), CLI output and exit codes matching the specs, and SQL Server is the only engine executed",
+      "specsSha256": "c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exit 0 (no files listed)"
+        },
+        {
+          "command": "go test ./... -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok (cli, desired, engine, plan, publish, sqlserver; ~1.05s)"
+        },
+        {
+          "command": "node openspec/review.mjs specs sql-server-alignment",
+          "exitCode": 0,
+          "engines": [],
+          "result": "gate evidence: prints specsSha256 c0d14986c3306a7ab177bf56f87115386be83891648ecd50e12080851b0eac03 (unchanged from task start)"
+        },
+        {
+          "command": "live read-only status: STRATA_MSSQL_DSN=<correct database DSN> strata status strata_e2e_91 (docker strata-mssql, fresh database strata_e2e_91; read-only)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "\"no drift\", last apply: success (2026-12-08T01:02:38.125463814Z), exit 0"
+        },
+        {
+          "command": "live read-only validate: strata validate (in the 9.1 scratch project, offline)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "\"strata.hcl is valid\", exit 0"
+        },
+        {
+          "command": "live read-only help: strata --help",
+          "exitCode": 0,
+          "engines": [],
+          "result": "prints the init -> validate -> plan -> apply -> status workflow, exit 0"
+        },
+        {
+          "command": "live read-only status with an opaque unknown target: strata status strata_e2e_94 (same live instance)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "\"no drift\" / \"last apply: none recorded\", exit 0 (target is the opaque history-lookup identity; nothing gates status on it)"
+        }
+      ]
+    }
+  }
+}

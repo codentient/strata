@@ -1,0 +1,1 @@
+For OpenSpec changes, follow `.omp/commands/strata-openspec.md`. Use `/strata-openspec plan`, `/strata-openspec apply`, and `/strata-openspec archive` instead of generic OpenSpec agent workflows. OpenSpec's native CLI does not enforce Strata reviews; use the repository's review gate for task completion and archive.

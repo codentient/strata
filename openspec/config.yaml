@@ -1,0 +1,59 @@
+schema: spec-driven
+
+context: |
+  strata is a declarative schema-alignment CLI, at v0.1.
+  v0.1: developers declare the target state of a database in a single file per project
+  (HCL-style typed structural sections, opaque raw-text bodies for procedural entities).
+  The engine computes the delta and applies it only after the developer (or pipeline gate)
+  shows and approves it. NOT migration-script generation.
+  v0.1 workflow: init -> edit -> validate -> plan -> apply -> status.
+  Engine: SQL Server only in v0.1 (all database-scoped data objects, excluding logins, roles, permissions, certificates, events, assemblies, service broker endpoints and queues, typed XML and XML schema collections, and full-text indexes and catalogs). PostgreSQL and MongoDB come later.
+  Engine-specific logic lives in an engine-registry seam that later engines plug into.
+  Local-first: no cloud features, no freemium tiers, ever.
+  Deferred (not v0.1): PostgreSQL and MongoDB engines; data migration across structurally
+  different schemas; seeding/masking/homomorphic cryptography. Plans must not fold these
+  into v0.1 behavior.
+  Write all artifacts in simple, concise language.
+
+  Code standards (apply to every artifact that produces or touches code):
+  - Language: Go, latest stable (>= 1.27). Run `go version` to confirm the toolchain; do not downgrade.
+  - Idiomatic Go: stdlib-first, small interfaces, obvious code over cleverness; gofmt/goimports-clean;
+    no unjustified dependencies; no reflection, magic, or codegen without a clear reason.
+  - Error management: wrap errors with context (`fmt.Errorf("...: %w", err)`); branch on
+    typed errors where callers must act; bounded retries with backoff for transient failures
+    (never an unbounded loop, never swallowed errors); every failure path produces a
+    readable message and a non-zero exit, never a panic.
+  - Logging: stdlib `log/slog` with structured fields to stderr; one line per meaningful
+    step or failure with the operation and the offending input; no log spam; no secrets.
+  - Comments: godoc on exported identifiers; non-obvious branches and decisions carry a
+    comment explaining WHY, not WHAT; no commented-out dead code.
+  - Clean code: single responsibility; small functions; no god objects, no duplication,
+    no dead code, no feature flags, meaningful names everywhere.
+  - Testing: `github.com/stretchr/testify` (`require` for fatal assertions, `assert` for non-fatal);
+    table-driven tests; coverage beyond 90% lines AND branches, enforced per change; every code
+    task states its coverage target and verifies it; integration tests run against a live SQL
+    Server instance for the SQL Server engine.
+
+rules:
+  proposal:
+    - Say if the change is in v0.1 scope; deferred features must be named, never smuggled in
+    - Name the engines the change covers
+  specs:
+    - Specify externally observable behavior including commands, exit codes, output, errors, database state, and migration history
+    - For changes that can fail or be interrupted, state what persists and what a rerun does
+    - State engine coverage per requirement; call out engine-specific semantics
+  design:
+    - Put engine-specific logic in the engine registry, or justify the exception
+    - Follow the code standards in context; every design decision must be justified against them
+  tasks:
+    - One item per engine for engine-specific work
+    - Use unique numeric task IDs and keep each checkbox and its verification on one line
+    - Every task that adds production code MUST state its line/branch coverage expectation or verify it in the checkbox
+
+operations:
+  apply:
+    guidance:
+      - Test every named engine; report which engines were actually run
+  archive:
+    guidance:
+      - Check merged specs still state engine coverage
