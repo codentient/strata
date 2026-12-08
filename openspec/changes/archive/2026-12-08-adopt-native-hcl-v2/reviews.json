@@ -1,0 +1,120 @@
+{
+  "specs": {
+    "specs/schema-declaration/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Reviewed delta lines 71–76 against the main schema-declaration spec and OpenSpec rules. The SHALL clause requires overflow to fail before SQL Server declaration checks. The scenario makes that ordering observable: with both defects present, validation reports the overflow location, exits nonzero, omits the unknown-type diagnostic, and never contacts the database. This preserves the main spec’s distinction between validate-time type checks and apply-time SQL parameter-range checks.",
+      "sha256": "65b1282a02531639bfb206f84499126bf60feb3d14577ceb4e46933721c36e9e"
+    }
+  },
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "Complete review of the task 1.1 diff (internal/desired/parser_test.go only). expectedMixedDocument pins every field of every document struct; TestDeclarationParity performs a strict full-document DeepEqual comparison guarded by require.NoError — deterministic and not tautological. I verified the expectation byte-for-byte against the fixture and against both parsers: the old lexer (recovered from the deleted side of the working-tree diff) extracted triple-quoted bodies verbatim with the same Null/identity defaults as the new parser, and the converted heredoc fixture (blank payload line, `$${`→`${` escapes) decodes to exactly the same bytes the expectation holds — the fixture conversion preserved decoded bytes, and the expectation is parser-independent and unchanged through the cutover, corroborating both supplied PASS runs. Column defaults (Null=true, identity→NOT NULL), the index `unique` default, temporal/partitioning, case-sensitive spellings, object kinds/order, and error-path hygiene were all checked; no unrelated edits in the diff. Three out-of-scope observations (go.mod `// indirect` marker, half-converted error fixtures, unexercised index-kind default path) are noted above for the task 1.2 review. Engines: none — unit-level parser check.",
+      "task": "1.1 Establish a parser-independent typed expectation for a representative SQL Server declaration covering object order, column and index defaults, temporal and partitioning attributes, case-sensitive identifier spelling, and exact SQL bytes; verify the existing mixed-format input against it with `go test ./internal/desired -run TestDeclarationParity -count=1`. Keep the expectation unchanged through the format cutover.",
+      "specsSha256": "2d5adbe0625c2b8b4e5c6112e04cf2b851f57ec509d85928597dba97a56aedff",
+      "diffSha256": "c8ae499084b344fb1e6e306ce5ffc326865bb39db43bcf9da08428e3b44ab415",
+      "checks": [
+        {
+          "command": "go test ./internal/desired -run TestDeclarationParity -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "PASS — the hand-built expectedMixedDocument is DeepEqual to the document parsed from the converted mixed-format fixture; the full suite go test ./... -count=1 is also ok (cli, desired, engine, plan, publish, sqlserver)."
+        },
+        {
+          "command": "go test ./internal/desired -run TestDeclarationParityOldParser -count=1 (detached git worktree at HEAD 1d8f171; expectedMixedDocument copied verbatim from the working tree; old single-arg Parse against the pre-cutover fixture)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "PASS — the pre-cutover parser reproduces the exact same expected document for the old fixture, proving the expectation is parser-independent and unchanged through the format cutover. Worktree removed after the run."
+        }
+      ]
+    },
+    "1.2": {
+      "outcome": "no-findings",
+      "summary": "Re-reviewed the revision-2 diff (5,027 lines, same 23-file scope) under the same contract. Fix 1 (heredoc context flag) verified complete: decodeLiteral now takes allowHeredoc (parser.go:585); the context-aware forms string (\"a quoted string\" vs \"a quoted string or a plain heredoc\") is applied at the TemplateExpr type check, the bounds guard, and the default branch (parser.go:586-596, 621); the heredoc branch rejects non-body sites with \"must be a quoted string; plain heredocs are only allowed for procedural bodies\" (parser.go:604-606) before the <<- check, so even `type = <<-E...` is rejected. I audited all 13 call sites: the 11 non-body sites pass false (default_schema :77, partitioning :227, type :277, computed :302, constraint kind :341, constraint target :353, expression :365, index kind :390, base :491, synonym target :563, tuple element :715) and exactly the two body sites pass true — view body inside convertView (:440) and decodeRequiredBody for procedure/function/trigger/ddl_trigger (:469) — matching the spec's permitted-forms requirement and its body scenario; no site has the wrong flag, and quoted-string, <<-, and interpolation rejection at body sites are unchanged (all still pinned by TestDecodeLiteralRejectsTemplates' 11 cases, parser_test.go:1049-1064, with the non-body constant-arithmetic/variable-reference cases updated to the new message and the body-site pure-interpolation case keeping the heredoc-permitting message). New genuine pins: \"heredoc for non-body attribute\" (parser_test.go:1193) and multi-line \"heredoc in tuple element\" (:1194) — both would have failed under rev1's decoder, so they catch regressions; decodeList's own checks still reject pure-interpolation elements and comprehensions. Fix 2 (go.mod) verified: hcl/v2 and go-cty are now in the direct require block (go.mod:6,9); go.sum's four additions (go-spew, go-test/deep, go-cmp, go-cty-debug) are exactly hcl v2.25.0's own test dependencies, versions matching hcl's go.mod — legitimate go mod tidy output. Fix 3 (null pins) verified: parser_test.go:1195 (temporal = null → \"must be a boolean\") and :1196 (start = null → \"must be a non-negative decimal integer\") exercise the IsNull guards (parser.go:719, :738); null is a LiteralValueExpr with a null value per hclsyntax/expression.go:87-101, so both guards are live. Fix 4 verified: TestUnterminatedSections' view case is now a closed native heredoc with the block's closing brace missing and the procedure case an unterminated native heredoc with no closing delimiter (parser_test.go:869-880) — both fail at ParseConfig as intended; synonym case unchanged. Fix 5 verified: TestParseIndexKindDefaultsToNonclustered (parser_test.go:1210-1215) pins the omitted-kind default (\"nonclustered\", Unique false) — a path mixedFile's explicit-kind index never exercised. No regressions or smuggled edits: every rev2 diff section outside go.mod/go.sum/parser.go/parser_test.go is byte-identical in length to rev1 (the apply.go/apply_test.go blob hashes 424efd3..2275708 and cb9dc0e..4fed80a match rev1 exactly), and the +48 total lines equal the four changed sections (+5/+9/+9/+25); the rev1-verified core (NFC-free token decoding, interpolation state machine, heredoc line-ending extension, label source-byte check, decodeInt bounds, plan/apply hashing of the untouched buffer, offline validate, init template) is untouched in rev2. Coverage claim holds: parser.go 390/418 = 93.3% ≥ 90% with the +5 new statements (the allowHeredoc branches) covered by the new pins and the same 28 unreachable-after-ParseConfig backstops uncovered as validated in rev1; other changed files' coverage is unchanged because their code is unchanged. One non-blocking observation: at a non-body site a <<- heredoc reports \"only allowed for procedural bodies\" rather than mentioning the indent form — still a correct located rejection, just slightly less specific advice. Engines: none for these unit-level checks (live SQL Server coverage remains task 2.1).",
+      "task": "1.2 Replace the custom lexer/parser and test-only serializer with the pinned native HCL parser and strict lossless decoder, switch `init` and all CLI readers, and convert all fixtures including the parity input; run `go test ./internal/desired ./internal/cli ./internal/sqlserver -count=1 -coverprofile <temp-file>` and demonstrate ≥90% line/branch coverage of changed production code (record Go coverage and a branch-case matrix separately). Cover native layout, defaults and object order, lossless quoted and heredoc SQL including LF/CRLF, Unicode and no final newline, escaped and previously doubled markers in labels and strings, legacy schema and triple quotes, missing/extra/bare labels, duplicate or wrong-shaped values, integer bounds, constant and dynamic expressions, `<<-`, misplaced/unsupported/engine-derived objects, no connection or source rewrite for invalid files, and unchanged atomic `init` refusal and cleanup.",
+      "specsSha256": "2d5adbe0625c2b8b4e5c6112e04cf2b851f57ec509d85928597dba97a56aedff",
+      "diffSha256": "67ae4dc154af4a31c34f1ee2528eeee0474884d7e1de935e8653681e23d321cc",
+      "checks": [
+        {
+          "command": "go test ./internal/desired ./internal/cli ./internal/sqlserver -count=1 -coverprofile=/tmp/strata-cover-rev2.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "PASS — Go coverage recorded: desired 93.0%, cli 93.5%, sqlserver 69.0% of statements. Changed production files: internal/desired/parser.go 93.3% (390/418; the 28 uncovered statements are unreachable-after-ParseConfig backstops, reviewer-validated in rev1 and rev2), internal/cli/apply.go 96.4%, plan.go 91.6%, status.go 91.0%, validate.go 100%, init.go 89.6% (its only change is one line inside the initTemplate string constant — no changed statements; uncovered blocks are pre-existing error paths), doc.go types only (no statements). All changed production code ≥90%."
+        },
+        {
+          "command": "go test ./internal/desired -run 'TestParseMixedFile|TestDeclarationParity|TestDecodeLiteralPreservesBytes|TestDecodeLiteralEscapeSpellings|TestDecodeLiteralRejectsTemplates|TestDecodeIntBounds|TestNativeLayoutAndLabelRules|TestParserShapeRejections|TestParseIndexKindDefaultsToNonclustered|TestParseIdentityColumnDefaultsToNotNull|TestParseTripleStringLiteralRejected|TestLegacyBracelessSchemaRejected' -count=1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "PASS — branch-case matrix (recorded separately from Go coverage): native layout (comments, empty schema block, multiline tuple) → TestParseMixedFile + TestNativeLayoutAndLabelRules; defaults and object order → TestParseMixedFile + TestParseIdentityColumnDefaultsToNotNull/WithExplicitNotNull/WithExplicitNullableIsCarried + TestParseIndexKindDefaultsToNonclustered; lossless quoted and heredoc SQL incl. LF/CRLF, Unicode, no final newline → TestDecodeLiteralPreservesBytes (7 subtests) + TestDeclarationParity (exact body bytes); escaped and previously doubled markers in labels and strings → TestDecodeLiteralEscapeSpellings (quoted/heredoc/label: $${→${, %%{→%{, $$${→$${, %%%{→%%{) + mixedFile trigger/view bodies; legacy schema and triple quotes → TestLegacyBracelessSchemaRejected + TestParseTripleStringLiteralRejected; missing/extra/bare labels → TestNativeLayoutAndLabelRules + TestParserShapeRejections (bare constraint/index/sequence/synonym); duplicate or wrong-shaped values → TestNativeLayoutAndLabelRules (HCL Attribute redefined) + errorFiles/errorFilesMore/errorFilesThree + TestParserShapeRejections + TestListItemsRequireCommas; integer bounds → TestDecodeIntBounds (platform max accepted, max+1 before engine checks, negative/fractional/null rejected); constant and dynamic expressions → TestDecodeLiteralRejectsTemplates (11 cases); indented heredocs → TestDecodeLiteralRejectsTemplates; misplaced/unsupported/engine-derived objects → TestUnknownKindSkippedGracefully + TestUnsupportedKindIsRecordedNotDropped + TestUnknownDeclarationsAreRecorded + validate_test duplicate-name and engine-derived-name rules; no connection or source rewrite for invalid files → validateCmd offline by construction (internal/cli/validate.go) + plan/apply/status parse before engine access + TestValidateReportsSyntaxErrorWithLocation; unchanged atomic init refusal and cleanup → internal/cli/init_test.go suite (passes; only template assertion changed)."
+        },
+        {
+          "command": "go vet ./... && gofmt -l internal/ cmd/ && go mod tidy -diff",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean — vet passes, no unformatted files, go.mod is tidy-clean (github.com/hashicorp/hcl/v2 v2.25.0 and github.com/zclconf/go-cty v1.19.0 in the direct require block after go mod tidy, per the rev1 finding)."
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "The updated evidence record resolves my sole prior finding — the binary-provenance identifiers are now tied to exact reproducible commands, the HEAD tree id is corroborated by an on-disk artifact, and both build trees and binaries are documented — and the new post-fix re-run on the final tree is real: I verified every claimed v3 artifact (identical fixture/baseline/init output, plan bound to the same file bytes with an empty payload, refusal-before-connection history record, and acceptance of the same still-eligible artifact after byte restoration with a success entry at the quoted timestamp). Task 2.1's item-by-item demands (independent baseline with verbatim marker survival, init→validate, fixture validate, status no-drift, plan byte-binding, hash refusal with zero batches and unchanged DB, restored-byte acceptance with zero applied and success history, recorded commands/exit codes/observations) are all supported on live SQL Server — the only v0.1 engine, and the one actually run — with secrets redacted and both pre-existing findings correctly scoped out of this change. No remaining defects; the record is complete and internally consistent.",
+      "task": "2.1 On a dedicated live SQL Server database, independently create the objects for a legacy-equivalent fixture containing inline SQL with literal template markers; verify fresh `init` → `validate` in a separate empty project, then validate the converted fixture, run `status` and confirm no drift, and run `plan` and confirm an empty payload bound to the fixture's file bytes. Make a valid syntax-only edit and run `apply --yes`: verify a desired-state hash refusal, zero attempted batches, and unchanged database state. Restore the exact file bytes and rerun with approval: verify acceptance of the still-eligible empty plan, zero objects applied, and a success history entry. Record the commands, exit codes, and observations in the task review evidence.",
+      "specsSha256": "2d5adbe0625c2b8b4e5c6112e04cf2b851f57ec509d85928597dba97a56aedff",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "go build -o /tmp/strata-bin-rev2 ./cmd/strata",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Final-tree binary for the scenario re-run. Verification-only task: the repo tree carries no change (empty diff — sha256 of empty bytes recorded as diffSha256); scenario artifacts live in /tmp/strata-e2e-hcl-v{2,3} and the evidence record (local://strata-adopt-native-hcl-v2-task-2.1-evidence.md, sha256 b05b477e9715b661e9a5b6b0ff2edd2790ce1a50938a7341847781fea8cddfe1). The Go tree was verified identical to the reviewed rev2 tree: git diff 74fc05cf45c7399b1a20443752d496c8c2cec96b -- internal cmd go.mod go.sum → empty."
+        },
+        {
+          "command": "docker exec -i strata-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P <redacted> -C -d strata_e2e_hcl_v3 -b < baseline.sql",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "Independent (non-strata) baseline on the dedicated fresh database: created orders table (identity/PK/unique index), sequence, synonym, procedure ProcessOrders, trigger trg_orders_audit. sys.sql_modules definitions verified to contain all six literal template markers verbatim: ${order_id}, %{discount}, {{name}}, ${audit_id}, %{severity}, {{actor}}."
+        },
+        {
+          "command": "strata init && strata validate (separate empty project); strata validate (converted fixture)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "init creates strata.hcl with default_schema = \"dbo\" and native block schema \"dbo\" {} (exit 0); the fresh file validates (exit 0); the converted legacy-equivalent fixture validates (exit 0). Offline commands — no database opened."
+        },
+        {
+          "command": "strata status strata_e2e_hcl_v3",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "status: no drift (exit 0) — the independently created baseline, including the marker-bearing module bodies, matches the converted fixture's decoded bodies (NormalizeBody preserves string literals byte-exactly, so marker bytes are proven identical, not folded away). Re-verified after apply acceptance: no drift, last apply: success."
+        },
+        {
+          "command": "strata plan strata_e2e_hcl_v3 && jq -e '.desired_state_sha256 == \"a4f9aaefd881e356daa891737260d31f717e28647ea8bb3aa0c500a8becbeeba\" and .payload_sha256 == \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\" and (.steps | length == 0) and .plan_classification == \"non-destructive\"' strata.plan.json",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "plan exit 0; empty payload bound to the fixture's file bytes: desired_state_sha256 a4f9aaef... == sha256sum(strata.hcl), payload_sha256 == empty-string hash, 0 steps, non-destructive (assertion exit 0)."
+        },
+        {
+          "command": "jq -se '[.[] | select(.outcome==\"refused\")] | length == 1 and (.[0].objects == []) and (.[0].last_attempted_batch == null) and (.[0].commit_state == \"none\")' /tmp/strata-e2e-hcl-v3/dbproj/strata.history.json",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "Assertion (exit 0) on the preserved refusal record from the live syntax-only-edit run: strata apply strata_e2e_hcl_v3 --yes exited 2 with 'desired-state hash mismatch: the file changed since the plan was taken' after a valid comment-line edit (sha256 a4f9aaef... → dec6d33d...); zero batches attempted (objects [], last_attempted_batch null, commit_state none, target null — pre-connection); database state unchanged (status afterwards: still no drift)."
+        },
+        {
+          "command": "jq -se '[.[] | select(.outcome==\"success\")] | length == 1 and (.[0].objects == []) and (.[0].last_attempted_batch == null)' /tmp/strata-e2e-hcl-v3/dbproj/strata.history.json",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "Assertion (exit 0) on the preserved acceptance record: after restoring the exact reviewed bytes (sha256 back to a4f9aaef...), strata apply strata_e2e_hcl_v3 --yes exited 0, accepting the still-eligible empty plan ('empty plan — no batches to execute'; the preflight refusal did not consume the artifact — same nonce/artifact_hash across records); zero objects applied; history sequence published → refused → success; status: last apply: success."
+        }
+      ]
+    }
+  }
+}

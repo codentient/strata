@@ -13,8 +13,7 @@ import (
 
 const validStrataHcl = `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -196,17 +195,17 @@ func TestValidateReportsEachFailureKind(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "t" {
   column "c" {
     type = "banana"
   }
 }
 history_table "h" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `)
 	code, _, errOut := validateIn(t, dir)

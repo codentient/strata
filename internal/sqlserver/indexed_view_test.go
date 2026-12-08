@@ -13,13 +13,13 @@ import (
 
 func indexedViewDoc(t *testing.T) *desired.Document {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id, name FROM dbo.users WHERE status = 'active'
-"""
+BODY_END
   index "IX_active_users_id" {
     kind = "clustered"
     unique = true
@@ -31,7 +31,7 @@ SELECT id, name FROM dbo.users WHERE status = 'active'
     columns = ["name"]
   }
 }
-`)
+`))
 	require.NoError(t, err)
 	return doc
 }
@@ -113,20 +113,20 @@ func TestIndexedViewAlignedProduceNoDelta(t *testing.T) {
 }
 
 func TestIndexedViewRejectsBadIndexDeclaration(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users
-"""
+BODY_END
   index "IX_bad" {
     kind = "clustered"
     unique = false
     columns = []
   }
 }
-`)
+`))
 	require.NoError(t, err)
 	deltas := CompareProcedurals(doc, &engine.Snapshot{Target: "localhost"})
 	require.Len(t, deltas, 1)
@@ -138,13 +138,13 @@ SELECT id FROM dbo.users
 }
 
 func TestIndexedViewIndexOrderingIsUniqueClusteredThenNonclustered(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users
-"""
+BODY_END
   index "IX_nonclustered_1" {
     kind = "nonclustered"
     unique = false
@@ -156,7 +156,7 @@ SELECT id FROM dbo.users
     columns = ["id"]
   }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := alignedViewSnap()
 	snap.Views[0].Body = "SELECT id FROM dbo.users WHERE status = 'x'"
@@ -201,15 +201,15 @@ func TestIndexedViewSkipsNilIndexEntries(t *testing.T) {
 }
 
 func TestIndexedViewRejectsNonUniqueClusteredIndex(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users
-"""
+BODY_END
 }
-`)
+`))
 	require.NoError(t, err)
 	// A non-unique clustered index cannot exist on a view — the first index
 	// on a view must be a unique clustered index.
@@ -244,15 +244,15 @@ func TestIndexedViewRejectsMultipleClusteredIndexes(t *testing.T) {
 }
 
 func TestIndexedViewRejectsEmptyIndexNameDirectly(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users
-"""
+BODY_END
 }
-`)
+`))
 	require.NoError(t, err)
 	// The parser cannot emit a zero-name index — construct the case.
 	doc.Views[0].Indexes = []*desired.Index{{Name: "", Kind: "clustered", Columns: []string{"id"}}}

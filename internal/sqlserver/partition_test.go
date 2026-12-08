@@ -13,9 +13,8 @@ import (
 
 func partitionFixture(t *testing.T) (*desired.Document, *engine.Snapshot) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -26,7 +25,7 @@ table "users" {
   }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_users](int) AS RANGE LEFT FOR VALUES (5)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	return doc, snap
@@ -92,9 +91,8 @@ func TestPartitionDerivationRefusesInvalidDefinition(t *testing.T) {
 }
 
 func TestPartitionConsumerViolationIsRefusedWithNamedDiagnosis(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "parent" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (5)"
@@ -104,7 +102,7 @@ table "consumer" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (10)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -116,14 +114,13 @@ table "consumer" {
 }
 
 func TestPartitionLiveConsumerWithoutDeclaredPartitioningIsExcluded(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "parent" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (5)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -249,9 +246,8 @@ func TestPartitionConsumerExclusionsEdgeCases(t *testing.T) {
 }
 
 func TestPartitionExclusionsSkipDeclaredLiveConsumers(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "parent" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (5)"
@@ -261,7 +257,7 @@ table "consumer" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (5)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -287,9 +283,8 @@ func TestPartitionParseRefusesMalformedInput(t *testing.T) {
 }
 
 func TestPartitionExclusionsSkipUnparseableConsumers(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "parent" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_shared](int) AS RANGE LEFT FOR VALUES (5)"
@@ -299,7 +294,7 @@ table "consumer" {
   column "id" { type = "int" }
   partitioning = "garbage"
 }
-`)
+`))
 	require.NoError(t, err)
 	// The garbage-declared consumer cannot be read - it is excluded honestly.
 	exclusions := partitionConsumerExclusions(doc, &engine.Snapshot{Target: "localhost"}, doc.Tables[0])
@@ -308,9 +303,8 @@ table "consumer" {
 }
 
 func TestPartitionExclusionsSkipDifferentFunctionConsumers(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "parent" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_parent](int) AS RANGE LEFT FOR VALUES (5)"
@@ -320,20 +314,19 @@ table "consumer" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_other](int) AS RANGE LEFT FOR VALUES (5)"
 }
-`)
+`))
 	require.NoError(t, err)
 	assert.Nil(t, partitionConsumerExclusions(doc, &engine.Snapshot{Target: "localhost"}, doc.Tables[0]))
 }
 
 func TestPartitionFunctionChangeEmitsNextUsedFragments(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_users](int) AS RANGE LEFT FOR VALUES (10)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -353,14 +346,13 @@ table "users" {
 }
 
 func TestPartitionFunctionChangeRefusesSchemeWithNoNextUsed(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" { type = "int" }
   partitioning = "CREATE PARTITION FUNCTION [dbo].[pf_users](int) AS RANGE LEFT FOR VALUES (10)"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -485,13 +477,12 @@ func TestPartitionTableStatementsRefusesInvalidDefinition(t *testing.T) {
 func TestPartitionExclusionsSkipUndeclaredOtherTables(t *testing.T) {
 	// The parent is compared against tables without partitioning: skipped.
 	doc, _ := partitionFixture(t)
-	other, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	other, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "other" {
   column "id" { type = "int" }
 }
-`)
+`))
 	require.NoError(t, err)
 	doc.Tables = append(doc.Tables, other.Tables[0])
 	assert.Nil(t, partitionConsumerExclusions(doc, &engine.Snapshot{Target: "localhost"}, doc.Tables[0]))

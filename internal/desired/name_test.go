@@ -32,7 +32,7 @@ table "foo" {
   }
 }
 `
-	doc, err := Parse(file)
+	doc, err := Parse("strata.hcl", []byte(file))
 	require.NoError(t, err)
 	diags := Validate(doc)
 	require.NotEmpty(t, diags)

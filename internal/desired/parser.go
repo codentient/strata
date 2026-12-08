@@ -2,431 +2,316 @@ package desired
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
-// Parse reads a desired-state file and returns the typed document.
-// Parsing does not validate; validation is a separate pass.
-func Parse(file string) (*Document, error) {
-	toks, err := lex(file)
-	if err != nil {
-		return nil, err
+// Parse reads a desired-state file at path and returns the typed document.
+// The source is parsed as native HCL v2 — no legacy syntax fallback. Syntax
+// errors, shape errors, duplicate attributes, integer overflow, and unknown
+// attributes are reported before the document is ever used; the CLI fails
+// before opening a database connection.
+//
+// path is used only for diagnostics so real file, line, and column offsets
+// survive into error messages. src is the untouched file bytes.
+func Parse(path string, src []byte) (*Document, error) {
+	file, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
+	if diags.HasErrors() {
+		return nil, syntaxError(diags)
 	}
-	p := &parser{toks: toks}
-	return p.parse()
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil, fmt.Errorf("%s: line 1, col 1: unexpected body representation %T", path, file.Body)
+	}
+	p := &parser{path: path, src: src}
+	return p.parseRoot(body)
+}
+
+// syntaxError renders HCL diagnostics as a single error. Every diagnostic
+// names its construct with its file, line, and column.
+func syntaxError(diags hcl.Diagnostics) error {
+	var msgs []string
+	for _, d := range diags {
+		if d == nil || d.Severity != hcl.DiagError {
+			continue
+		}
+		loc := "line 1, col 1"
+		if d.Subject != nil {
+			loc = fmt.Sprintf("line %d, col %d", d.Subject.Start.Line, d.Subject.Start.Column)
+		}
+		msg := d.Summary
+		if d.Detail != "" && d.Detail != d.Summary {
+			msg = fmt.Sprintf("%s — %s", msg, d.Detail)
+		}
+		msgs = append(msgs, fmt.Sprintf("%s: %s", loc, msg))
+	}
+	if len(msgs) == 0 {
+		return fmt.Errorf("line 1, col 1: parse error")
+	}
+	return fmt.Errorf("%s", strings.Join(msgs, "; "))
 }
 
 type parser struct {
-	toks []token
-	pos  int
+	path string
+	src  []byte
 }
 
-func (p *parser) peek() token { return p.toks[p.pos] }
-func (p *parser) next() token { tok := p.toks[p.pos]; p.pos++; return tok }
-func (p *parser) atEOF() bool { return p.peek().kind == tEOF }
-func (p *parser) err(format string, args ...any) error {
-	tok := p.peek()
-	return fmt.Errorf(fmt.Sprintf("line %d, col %d: ", tok.line, tok.col)+format, args...)
+func (p *parser) errAt(r hcl.Range, format string, args ...any) error {
+	return fmt.Errorf("%s: line %d, col %d: %s", p.path, r.Start.Line, r.Start.Column, fmt.Sprintf(format, args...))
 }
 
-func (p *parser) expectEq() error {
-	if p.peek().kind != tEq {
-		return p.err("expected '=', got %s", describe(p.peek()))
-	}
-	p.next()
-	return nil
-}
-
-func (p *parser) expectRBrace() error {
-	if p.peek().kind != tRBrace {
-		return p.err("expected '}', got %s", describe(p.peek()))
-	}
-	p.next()
-	return nil
-}
-
-func (p *parser) expectString(name string, v any) (string, error) {
-	s, ok := v.(string)
-	if !ok {
-		return "", p.err("%s must be a string", name)
-	}
-	return s, nil
-}
-
-func (p *parser) expectBool(name string, v any) (bool, error) {
-	b, ok := v.(bool)
-	if !ok {
-		return false, p.err("%s must be a boolean", name)
-	}
-	return b, nil
-}
-
-func (p *parser) expectInt(name string, v any) (int, error) {
-	n, ok := v.(int)
-	if !ok {
-		return 0, p.err("%s must be a number", name)
-	}
-	return n, nil
-}
-
-func (p *parser) expectStringList(name string, v any) ([]string, error) {
-	list, ok := v.([]string)
-	if !ok {
-		return nil, p.err("%s must be a list of strings", name)
-	}
-	return list, nil
-}
-
-// parseValue parses a plain value: string, number, boolean, or a list of strings.
-func (p *parser) parseValue() (any, error) {
-	tok := p.next()
-	switch tok.kind {
-	case tString:
-		return tok.text, nil
-	case tNumber:
-		n, err := strconv.Atoi(tok.text)
-		if err != nil {
-			return nil, fmt.Errorf("line %d, col %d: bad number %q", tok.line, tok.col, tok.text)
-		}
-		return n, nil
-	case tBool:
-		return tok.text == "true", nil
-	case tTripleString:
-		return tok.text, nil
-	case tLBracket:
-		items := []string{}
-		for {
-			if p.peek().kind == tRBracket {
-				p.next()
-				return items, nil
-			}
-			v, err := p.parseValue()
-			if err != nil {
-				return nil, err
-			}
-			s, ok := v.(string)
-			if !ok {
-				return nil, fmt.Errorf("line %d, col %d: list items must be strings", tok.line, tok.col)
-			}
-			items = append(items, s)
-			if p.peek().kind == tComma {
-				p.next()
-				continue
-			}
-			if p.peek().kind == tRBracket {
-				p.next()
-				return items, nil
-			}
-			return nil, p.err("expected ',' or ']' in list, got %s", describe(p.peek()))
-		}
-	default:
-		return nil, fmt.Errorf("line %d, col %d: expected a value, got %s", tok.line, tok.col, describe(tok))
-	}
-}
-
-func describe(tok token) string {
-	if tok.kind == tEOF {
-		return "end of file"
-	}
-	return strconv.Quote(tok.text)
-}
-
-// parseAttr reads "<name> = <value>" from a section body.
-func (p *parser) parseAttr() (string, any, error) {
-	tok := p.next()
-	if tok.kind != tIdent {
-		return "", nil, fmt.Errorf("line %d, col %d: expected an attribute, got %s", tok.line, tok.col, describe(tok))
-	}
-	if err := p.expectEq(); err != nil {
-		return "", nil, err
-	}
-	v, err := p.parseValue()
-	if err != nil {
-		return "", nil, err
-	}
-	return tok.text, v, nil
-}
-
-func (p *parser) parse() (*Document, error) {
+// parseRoot processes the top-level body: at most default_schema, then the
+// object blocks in source order.
+func (p *parser) parseRoot(body *hclsyntax.Body) (*Document, error) {
 	doc := &Document{}
-	for !p.atEOF() {
-		tok := p.peek()
-		switch {
-		case tok.kind == tIdent && tok.text == "default_schema":
-			p.next()
-			if err := p.expectEq(); err != nil {
-				return nil, err
+	for _, item := range p.bodyItems(body) {
+		if item.attr != nil {
+			if item.attr.Name != "default_schema" {
+				return nil, p.errAt(item.attr.NameRange, "unknown root attribute %q", item.attr.Name)
 			}
-			v, err := p.parseValue()
+			s, err := p.decodeLiteral(item.attr.Expr.Range(), item.attr.Expr, "default_schema", false)
 			if err != nil {
 				return nil, err
-			}
-			s, ok := v.(string)
-			if !ok {
-				return nil, p.err("default_schema must be a string")
 			}
 			doc.DefaultSchema = s
-		default:
-			if _, err := p.parseSection(doc); err != nil {
-				return nil, err
-			}
+			continue
+		}
+		if item.block.Type == "default_schema" {
+			return nil, p.errAt(item.block.TypeRange, "default_schema must be an attribute, not a block")
+		}
+		if err := p.parseBlock(item.block, doc); err != nil {
+			return nil, err
 		}
 	}
 	return doc, nil
 }
 
-func (p *parser) parseSection(doc *Document) (any, error) {
-	kindTok := p.next() // the section kind keyword
-	if kindTok.kind != tIdent {
-		return nil, p.err("expected a section kind, got %s", describe(kindTok))
-	}
-	kind := kindTok.text
+// bodyItem is one source-ordered item of a block body — an attribute or a
+// nested block.
+type bodyItem struct {
+	attr  *hclsyntax.Attribute
+	block *hclsyntax.Block
+}
 
-	nameTok := p.next()
-	if nameTok.kind != tString {
-		return nil, fmt.Errorf("line %d, col %d: expected a section name, got %s", nameTok.line, nameTok.col, describe(nameTok))
+// bodyItems returns the body's attributes and nested blocks interleaved in
+// source order, so the first interactive error reports the offending item in
+// the order the developer wrote the file.
+func (p *parser) bodyItems(body *hclsyntax.Body) []bodyItem {
+	var items []bodyItem
+	for _, a := range body.Attributes {
+		items = append(items, bodyItem{attr: a})
 	}
-	name := nameTok.text
-
-	// Plain sections (schema "foo") have no body.
-	if p.peek().kind != tLBrace {
-		if kind != "schema" {
-			return nil, p.err("expected '{' for %s %q, got %s", kind, name, describe(p.peek()))
-		}
-		doc.Schemas = append(doc.Schemas, &Schema{Name: name})
-		return nil, nil
+	for _, b := range body.Blocks {
+		items = append(items, bodyItem{block: b})
 	}
-	p.next() // consume '{'
+	sort.Slice(items, func(i, j int) bool {
+		return itemStart(items[i]).Byte < itemStart(items[j]).Byte
+	})
+	return items
+}
 
-	switch kind {
+func itemStart(item bodyItem) hcl.Pos {
+	if item.attr != nil {
+		return item.attr.NameRange.Start
+	}
+	return item.block.TypeRange.Start
+}
+
+// blockLabel extracts exactly one quoted label, verifying the source range
+// shows a quoted label (bare labels are rejected).
+func (p *parser) blockLabel(block *hclsyntax.Block) (string, error) {
+	if len(block.Labels) == 0 {
+		return "", p.errAt(block.DefRange(), "block %q requires exactly one label, got none", block.Type)
+	}
+	if len(block.Labels) != 1 {
+		return "", p.errAt(block.LabelRanges[1], "block %q requires exactly one label, got %d", block.Type, len(block.Labels))
+	}
+	labelRange := block.LabelRanges[0]
+	if labelRange.Start.Byte >= len(p.src) || p.src[labelRange.Start.Byte] != '"' {
+		return "", p.errAt(labelRange, "block %q has an unquoted label %q; block labels must be quoted strings", block.Type, block.Labels[0])
+	}
+	return block.Labels[0], nil
+}
+
+// parseBlock dispatches one supported object or records an unknown one.
+func (p *parser) parseBlock(block *hclsyntax.Block, doc *Document) error {
+	name, err := p.blockLabel(block)
+	if err != nil {
+		return err
+	}
+	switch block.Type {
 	case "schema":
-		if err := p.expectRBrace(); err != nil {
-			return nil, err
+		if len(block.Body.Attributes) > 0 || len(block.Body.Blocks) > 0 {
+			item := p.bodyItems(block.Body)[0]
+			if item.attr != nil {
+				return p.errAt(item.attr.NameRange, "schema %q must be an empty body", name)
+			}
+			return p.errAt(item.block.TypeRange, "schema %q must be an empty body", name)
 		}
 		doc.Schemas = append(doc.Schemas, &Schema{Name: name})
-		return nil, nil
 	case "table":
-		t := &Table{Name: name}
-		if err := p.parseTableBody(t); err != nil {
-			return nil, err
+		t, err := p.convertTable(block, name)
+		if err != nil {
+			return err
 		}
 		doc.Tables = append(doc.Tables, t)
-		return t, nil
 	case "view":
-		v := &View{Name: name}
-		if err := p.parseViewBody(v); err != nil {
-			return nil, err
+		v, err := p.convertView(block, name)
+		if err != nil {
+			return err
 		}
 		doc.Views = append(doc.Views, v)
-		return v, nil
 	case "procedure", "function":
-		body, err := p.parseBodyOnly()
+		body, err := p.decodeRequiredBody(block, name)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if kind == "procedure" {
+		if block.Type == "procedure" {
 			doc.Procedures = append(doc.Procedures, &Procedure{Name: name, Body: body})
 		} else {
 			doc.Functions = append(doc.Functions, &Function{Name: name, Body: body})
 		}
-		return nil, nil
-	case "trigger":
-		body, err := p.parseBodyOnly()
+	case "trigger", "ddl_trigger":
+		body, err := p.decodeRequiredBody(block, name)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		doc.Triggers = append(doc.Triggers, &Trigger{Name: name, Body: body})
-		return nil, nil
-	case "ddl_trigger":
-		body, err := p.parseBodyOnly()
-		if err != nil {
-			return nil, err
+		if block.Type == "trigger" {
+			doc.Triggers = append(doc.Triggers, &Trigger{Name: name, Body: body})
+		} else {
+			doc.DDLTriggers = append(doc.DDLTriggers, &Trigger{Name: name, Body: body})
 		}
-		doc.DDLTriggers = append(doc.DDLTriggers, &Trigger{Name: name, Body: body})
-		return nil, nil
 	case "type":
-		ty := &Type{Name: name}
-		if err := p.parseTypeBody(ty); err != nil {
-			return nil, err
+		t, err := p.convertType(block, name)
+		if err != nil {
+			return err
 		}
-		doc.Types = append(doc.Types, ty)
-		return ty, nil
+		doc.Types = append(doc.Types, t)
 	case "sequence":
-		q := &Sequence{Name: name}
-		if err := p.parseSequenceBody(q); err != nil {
-			return nil, err
+		q, err := p.convertSequence(block, name)
+		if err != nil {
+			return err
 		}
 		doc.Sequences = append(doc.Sequences, q)
-		return q, nil
 	case "synonym":
-		sy := &Synonym{Name: name}
-		if err := p.parseSynonymBody(sy); err != nil {
-			return nil, err
+		s, err := p.convertSynonym(block, name)
+		if err != nil {
+			return err
 		}
-		doc.Synonyms = append(doc.Synonyms, sy)
-		return sy, nil
+		doc.Synonyms = append(doc.Synonyms, s)
 	default:
-		// Unknown/unsupported kind: record and skip the body so
-		// validation can name the object.
-		doc.Unknown = append(doc.Unknown, &UnknownObject{Kind: kind, Name: name, Line: kindTok.line})
-		if err := p.skipSection(kindTok, name); err != nil {
-			return nil, err
-		}
-		return nil, nil
-	}
-}
-
-func (p *parser) skipSection(start token, name string) error {
-	depth := 1
-	for !p.atEOF() && depth > 0 {
-		switch p.peek().kind {
-		case tLBrace:
-			depth++
-		case tRBrace:
-			depth--
-		}
-		p.next()
-	}
-	if depth > 0 {
-		return fmt.Errorf("line %d, col %d: unterminated section %q (missing %d closing brace(s))", start.line, start.col, name, depth)
+		// Unknown/unsupported kind: record and skip so validation can name
+		// the object.
+		doc.Unknown = append(doc.Unknown, &UnknownObject{Kind: block.Type, Name: name, Line: block.TypeRange.Start.Line})
 	}
 	return nil
 }
 
-// parseBodyOnly parses `body = """ ... """` as the body of a procedural object.
-func (p *parser) parseBodyOnly() (string, error) {
-	nameTok := p.peek()
-	if nameTok.kind != tIdent || nameTok.text != "body" {
-		return "", p.err("expected body = \"\"\"...\"\"\", got %s", describe(nameTok))
-	}
-	p.next()
-	if err := p.expectEq(); err != nil {
-		return "", err
-	}
-	tok := p.next()
-	if tok.kind != tTripleString {
-		return "", fmt.Errorf("line %d, col %d: body must be a triple-quoted string", tok.line, tok.col)
-	}
-	if err := p.expectRBrace(); err != nil {
-		return "", err
-	}
-	return tok.text, nil
-}
-
-// parseTableBody parses the inside of a table section.
-func (p *parser) parseTableBody(t *Table) error {
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		tok := p.peek()
-		if tok.kind != tIdent {
-			return p.err("expected an attribute or nested section, got %s", describe(tok))
-		}
-		switch tok.text {
-		case "column":
-			p.next()
-			c, err := p.parseColumnSection()
-			if err != nil {
-				return err
-			}
-			t.Columns = append(t.Columns, c)
-		case "constraint":
-			p.next()
-			c, err := p.parseConstraintSection()
-			if err != nil {
-				return err
-			}
-			t.Constraints = append(t.Constraints, c)
-		case "index":
-			p.next()
-			idx, err := p.parseIndexSection()
-			if err != nil {
-				return err
-			}
-			t.Indexes = append(t.Indexes, idx)
-		default:
-			name, v, err := p.parseAttr()
-			if err != nil {
-				return err
-			}
-			switch name {
+func (p *parser) convertTable(block *hclsyntax.Block, name string) (*Table, error) {
+	t := &Table{Name: name}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.attr != nil {
+			switch item.attr.Name {
 			case "temporal":
-				b, err := p.expectBool("temporal", v)
+				b, err := p.decodeBool(item.attr)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				t.Temporal = b
 			case "partitioning":
-				s, err := p.expectString("partitioning", v)
+				s, err := p.decodeLiteral(item.attr.Expr.Range(), item.attr.Expr, "partitioning", false)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				t.Partitioning = s
 			default:
-				return p.err("unknown table attribute %q", name)
+				return nil, p.errAt(item.attr.NameRange, "unknown table attribute %q", item.attr.Name)
 			}
+			continue
+		}
+		switch item.block.Type {
+		case "column":
+			c, err := p.convertColumn(item.block)
+			if err != nil {
+				return nil, err
+			}
+			t.Columns = append(t.Columns, c)
+		case "constraint":
+			c, err := p.convertConstraint(item.block)
+			if err != nil {
+				return nil, err
+			}
+			t.Constraints = append(t.Constraints, c)
+		case "index":
+			idx, err := p.convertIndex(item.block)
+			if err != nil {
+				return nil, err
+			}
+			t.Indexes = append(t.Indexes, idx)
+		default:
+			return nil, p.errAt(item.block.TypeRange, "unknown table nested block %q", item.block.Type)
 		}
 	}
-	if err := p.expectRBrace(); err != nil {
-		return err
-	}
-	return nil
+	return t, nil
 }
 
-func (p *parser) parseColumnSection() (*Column, error) {
-	nameTok := p.next()
-	if nameTok.kind != tString {
-		return nil, p.err("expected column name string, got %s", describe(nameTok))
+func (p *parser) convertColumn(block *hclsyntax.Block) (*Column, error) {
+	name, err := p.blockLabel(block)
+	if err != nil {
+		return nil, err
 	}
-	if p.peek().kind != tLBrace {
-		return nil, p.err("expected '{' after column %q", nameTok.text)
-	}
-	p.next()
-	c := &Column{Name: nameTok.text, Null: true} // SQL Server columns are nullable by default
+	c := &Column{Name: name, Null: true} // SQL Server columns are nullable by default
 	nullExplicit := false
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return nil, err
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown column nested block %q", item.block.Type)
 		}
-		switch name {
+		attr := item.attr
+		switch attr.Name {
 		case "type":
-			s, err := p.expectString("type", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "type", false)
 			if err != nil {
 				return nil, err
 			}
 			c.Type = s
 		case "length":
-			n, err := p.expectInt("length", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
 				return nil, err
 			}
 			c.Length = n
 		case "null":
-			b, err := p.expectBool("null", v)
+			b, err := p.decodeBool(attr)
 			if err != nil {
 				return nil, err
 			}
 			c.Null = b
 			nullExplicit = true
 		case "identity":
-			b, err := p.expectBool("identity", v)
+			b, err := p.decodeBool(attr)
 			if err != nil {
 				return nil, err
 			}
 			c.Identity = b
 		case "computed":
-			s, err := p.expectString("computed", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "computed", false)
 			if err != nil {
 				return nil, err
 			}
 			c.Computed = s
 		case "sparse":
-			b, err := p.expectBool("sparse", v)
+			b, err := p.decodeBool(attr)
 			if err != nil {
 				return nil, err
 			}
 			c.Sparse = b
 		default:
-			return nil, p.err("unknown column attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown column attribute %q", attr.Name)
 		}
 	}
 	// An identity column is NOT NULL by construction — SQL Server refuses a
@@ -437,252 +322,447 @@ func (p *parser) parseColumnSection() (*Column, error) {
 	if c.Identity && !nullExplicit {
 		c.Null = false
 	}
-	if err := p.expectRBrace(); err != nil {
-		return nil, err
-	}
 	return c, nil
 }
 
-func (p *parser) parseConstraintSection() (*Constraint, error) {
-	nameTok := p.next()
-	if nameTok.kind != tString {
-		return nil, p.err("expected constraint name string, got %s", describe(nameTok))
+func (p *parser) convertConstraint(block *hclsyntax.Block) (*Constraint, error) {
+	name, err := p.blockLabel(block)
+	if err != nil {
+		return nil, err
 	}
-	if p.peek().kind != tLBrace {
-		return nil, p.err("expected '{' after constraint %q", nameTok.text)
-	}
-	p.next()
-	c := &Constraint{Name: nameTok.text}
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return nil, err
+	c := &Constraint{Name: name}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown constraint nested block %q", item.block.Type)
 		}
-		switch name {
+		attr := item.attr
+		switch attr.Name {
 		case "kind":
-			s, err := p.expectString("kind", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "kind", false)
 			if err != nil {
 				return nil, err
 			}
 			c.Kind = s
 		case "columns":
-			list, err := p.expectStringList("columns", v)
+			list, err := p.decodeList(attr, "columns")
 			if err != nil {
 				return nil, err
 			}
 			c.Columns = list
 		case "target":
-			s, err := p.expectString("target", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "target", false)
 			if err != nil {
 				return nil, err
 			}
 			c.Target = s
 		case "target_columns":
-			list, err := p.expectStringList("target_columns", v)
+			list, err := p.decodeList(attr, "target_columns")
 			if err != nil {
 				return nil, err
 			}
 			c.TargetColumns = list
 		case "expression":
-			s, err := p.expectString("expression", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "expression", false)
 			if err != nil {
 				return nil, err
 			}
 			c.Expression = s
 		default:
-			return nil, p.err("unknown constraint attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown constraint attribute %q", attr.Name)
 		}
-	}
-	if err := p.expectRBrace(); err != nil {
-		return nil, err
 	}
 	return c, nil
 }
 
-func (p *parser) parseIndexSection() (*Index, error) {
-	nameTok := p.next()
-	if nameTok.kind != tString {
-		return nil, p.err("expected index name string, got %s", describe(nameTok))
+func (p *parser) convertIndex(block *hclsyntax.Block) (*Index, error) {
+	name, err := p.blockLabel(block)
+	if err != nil {
+		return nil, err
 	}
-	if p.peek().kind != tLBrace {
-		return nil, p.err("expected '{' after index %q", nameTok.text)
-	}
-	p.next()
-	idx := &Index{Name: nameTok.text, Kind: "nonclustered"}
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return nil, err
+	idx := &Index{Name: name, Kind: "nonclustered"}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown index nested block %q", item.block.Type)
 		}
-		switch name {
+		attr := item.attr
+		switch attr.Name {
 		case "kind":
-			s, err := p.expectString("kind", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "kind", false)
 			if err != nil {
 				return nil, err
 			}
 			idx.Kind = s
 		case "unique":
-			b, err := p.expectBool("unique", v)
+			b, err := p.decodeBool(attr)
 			if err != nil {
 				return nil, err
 			}
 			idx.Unique = b
 		case "columns":
-			list, err := p.expectStringList("columns", v)
+			list, err := p.decodeList(attr, "columns")
 			if err != nil {
 				return nil, err
 			}
 			idx.Columns = list
 		case "include":
-			list, err := p.expectStringList("include", v)
+			list, err := p.decodeList(attr, "include")
 			if err != nil {
 				return nil, err
 			}
 			idx.Included = list
 		default:
-			return nil, p.err("unknown index attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown index attribute %q", attr.Name)
 		}
-	}
-	if err := p.expectRBrace(); err != nil {
-		return nil, err
 	}
 	return idx, nil
 }
 
-func (p *parser) parseViewBody(v *View) error {
+func (p *parser) convertView(block *hclsyntax.Block, name string) (*View, error) {
+	v := &View{Name: name}
 	seen := false
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		tok := p.peek()
-		if tok.kind != tIdent {
-			return p.err("expected an attribute or nested section")
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			switch item.block.Type {
+			case "index":
+				idx, err := p.convertIndex(item.block)
+				if err != nil {
+					return nil, err
+				}
+				v.Indexes = append(v.Indexes, idx)
+			default:
+				return nil, p.errAt(item.block.TypeRange, "unknown view nested block %q", item.block.Type)
+			}
+			continue
 		}
-		switch tok.text {
+		attr := item.attr
+		switch attr.Name {
 		case "body":
-			p.next()
-			if err := p.expectEq(); err != nil {
-				return err
-			}
-			val := p.next()
-			if val.kind != tTripleString {
-				return p.err("body must be a triple-quoted string")
-			}
-			v.Body = val.text
-			seen = true
-		case "index":
-			p.next()
-			idx, err := p.parseIndexSection()
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "body", true)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			v.Indexes = append(v.Indexes, idx)
+			v.Body = s
+			seen = true
 		default:
-			return p.err("unknown view attribute %q", tok.text)
+			return nil, p.errAt(attr.NameRange, "unknown view attribute %q", attr.Name)
 		}
-	}
-	if err := p.expectRBrace(); err != nil {
-		return err
 	}
 	if !seen {
-		return fmt.Errorf("view %q requires a body", v.Name)
+		return nil, p.errAt(block.DefRange(), "view %q requires a body", v.Name)
 	}
-	return nil
+	return v, nil
 }
 
-func (p *parser) parseTypeBody(t *Type) error {
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return err
+// decodeRequiredBody requires the `body` attribute (quoted string or plain
+// heredoc) and rejects any other attribute or nested block.
+func (p *parser) decodeRequiredBody(block *hclsyntax.Block, name string) (string, error) {
+	seen := false
+	var body string
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return "", p.errAt(item.block.TypeRange, "unexpected nested block %q in %s %q", item.block.Type, block.Type, name)
 		}
-		switch name {
+		attr := item.attr
+		if attr.Name != "body" {
+			return "", p.errAt(attr.NameRange, "unknown %s attribute %q", block.Type, attr.Name)
+		}
+		s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "body", true)
+		if err != nil {
+			return "", err
+		}
+		body = s
+		seen = true
+	}
+	if !seen {
+		return "", p.errAt(block.DefRange(), "%s %q requires a body", block.Type, name)
+	}
+	return body, nil
+}
+
+func (p *parser) convertType(block *hclsyntax.Block, name string) (*Type, error) {
+	t := &Type{Name: name}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown type nested block %q", item.block.Type)
+		}
+		attr := item.attr
+		switch attr.Name {
 		case "base":
-			s, err := p.expectString("base", v)
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "base", false)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			t.Base = s
 		case "length":
-			n, err := p.expectInt("length", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			t.Length = n
 		default:
-			return p.err("unknown type attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown type attribute %q", attr.Name)
 		}
 	}
-	if err := p.expectRBrace(); err != nil {
-		return err
-	}
-	return nil
+	return t, nil
 }
 
-func (p *parser) parseSequenceBody(q *Sequence) error {
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return err
+func (p *parser) convertSequence(block *hclsyntax.Block, name string) (*Sequence, error) {
+	q := &Sequence{Name: name}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown sequence nested block %q", item.block.Type)
 		}
-		switch name {
+		attr := item.attr
+		switch attr.Name {
 		case "start":
-			n, err := p.expectInt("start", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			q.Start = n
 		case "minimum":
-			n, err := p.expectInt("minimum", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			q.Minimum = n
 		case "maximum":
-			n, err := p.expectInt("maximum", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			q.Maximum = n
 		case "increment":
-			n, err := p.expectInt("increment", v)
+			n, err := p.decodeInt(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			q.Increment = n
 		case "cycle":
-			b, err := p.expectBool("cycle", v)
+			b, err := p.decodeBool(attr)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			q.Cycle = b
 		default:
-			return p.err("unknown sequence attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown sequence attribute %q", attr.Name)
 		}
 	}
-	if err := p.expectRBrace(); err != nil {
-		return err
-	}
-	return nil
+	return q, nil
 }
 
-func (p *parser) parseSynonymBody(s *Synonym) error {
-	for !p.atEOF() && p.peek().kind != tRBrace {
-		name, v, err := p.parseAttr()
-		if err != nil {
-			return err
+func (p *parser) convertSynonym(block *hclsyntax.Block, name string) (*Synonym, error) {
+	s := &Synonym{Name: name}
+	for _, item := range p.bodyItems(block.Body) {
+		if item.block != nil {
+			return nil, p.errAt(item.block.TypeRange, "unknown synonym nested block %q", item.block.Type)
 		}
-		switch name {
+		attr := item.attr
+		switch attr.Name {
 		case "target":
-			str, err := p.expectString("target", v)
+			str, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "target", false)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			s.Target = str
 		default:
-			return p.err("unknown synonym attribute %q", name)
+			return nil, p.errAt(attr.NameRange, "unknown synonym attribute %q", attr.Name)
 		}
 	}
-	if err := p.expectRBrace(); err != nil {
-		return err
+	return s, nil
+}
+
+// decodeLiteral decodes the expression at r. The permitted form is a quoted
+// string everywhere; when allowHeredoc is set — procedural bodies only, per
+// the declaration spec — a plain HCL heredoc (<<DELIMITER, not
+// <<-DELIMITER) is also permitted. The source range is re-lexed and the
+// literal tokens are decoded with hclsyntax.ParseStringLiteralToken, reusing
+// HCL's own escape rules without routing string data through cty values —
+// cty.StringVal NFC-normalizes, which would silently rewrite decomposed
+// Unicode. The value is returned exactly as represented: no trimming,
+// normalization, or re-scanning. Interpolation and directive tokens are
+// rejected, never evaluated.
+func (p *parser) decodeLiteral(r hcl.Range, expr hclsyntax.Expression, name string, allowHeredoc bool) (string, error) {
+	forms := "a quoted string"
+	if allowHeredoc {
+		forms = "a quoted string or a plain heredoc"
 	}
-	return nil
+	if _, ok := expr.(*hclsyntax.TemplateExpr); !ok {
+		return "", p.errAt(r, "%s must be "+forms, name)
+	}
+	src := p.src
+	if r.Start.Byte >= len(src) || r.End.Byte > len(src) {
+		return "", p.errAt(r, "%s must be "+forms, name)
+	}
+	start, end := r.Start.Byte, r.End.Byte
+
+	var litType, openType, closeType hclsyntax.TokenType
+	switch {
+	case src[start] == '"':
+		litType, openType, closeType = hclsyntax.TokenQuotedLit, hclsyntax.TokenOQuote, hclsyntax.TokenCQuote
+	case start+1 < len(src) && src[start] == '<' && src[start+1] == '<':
+		if !allowHeredoc {
+			return "", p.errAt(r, "%s must be a quoted string; plain heredocs are only allowed for procedural bodies", name)
+		}
+		if start+2 < len(src) && src[start+2] == '-' {
+			return "", p.errAt(r, "%s: indented (<<-) heredocs are not supported; use a plain heredoc (<<DELIMITER)", name)
+		}
+		litType, openType, closeType = hclsyntax.TokenStringLit, hclsyntax.TokenOHeredoc, hclsyntax.TokenCHeredoc
+		// The scanner only recognizes a heredoc's closing delimiter when its
+		// line ending follows it; without the ending the delimiter lexes as
+		// payload. Extend the slice through the delimiter's line ending.
+		for end < len(src) && (src[end] == '\r' || src[end] == '\n') {
+			end++
+		}
+	default:
+		return "", p.errAt(r, "%s must be "+forms, name)
+	}
+
+	toks, diags := hclsyntax.LexExpression(src[start:end], p.path, hcl.Pos{Line: r.Start.Line, Column: r.Start.Column})
+	if diags.HasErrors() {
+		return "", p.literalDiagError(name, diags)
+	}
+
+	// Shape: opener, literal tokens, closer, then only the heredoc's closing
+	// line ending and EOF. Any interpolation or directive token is rejected
+	// even when its contents would be constant.
+	var out strings.Builder
+	const (
+		wantOpen = iota
+		inLiteral
+		afterClose
+	)
+	state := wantOpen
+	for _, tok := range toks {
+		switch state {
+		case wantOpen:
+			if tok.Type != openType {
+				return "", p.unexpectedLiteralToken(name, tok)
+			}
+			state = inLiteral
+		case inLiteral:
+			switch tok.Type {
+			case litType:
+				s, litDiags := hclsyntax.ParseStringLiteralToken(tok)
+				if litDiags.HasErrors() {
+					return "", p.literalDiagError(name, litDiags)
+				}
+				out.WriteString(s)
+			case closeType:
+				state = afterClose
+			default:
+				return "", p.rejectedTemplateToken(name, tok)
+			}
+		case afterClose:
+			if tok.Type != hclsyntax.TokenNewline && tok.Type != hclsyntax.TokenEOF {
+				return "", p.errAt(tok.Range, "%s: unexpected %s after closing delimiter", name, tok.Type)
+			}
+		}
+	}
+	if state != afterClose {
+		return "", p.errAt(r, "%s: unterminated string or heredoc", name)
+	}
+	return out.String(), nil
+}
+
+// rejectedTemplateToken names an interpolation or directive sequence found
+// where only literal content is allowed.
+func (p *parser) rejectedTemplateToken(name string, tok hclsyntax.Token) error {
+	if tok.Type == hclsyntax.TokenTemplateInterp || tok.Type == hclsyntax.TokenTemplateControl || tok.Type == hclsyntax.TokenTemplateSeqEnd {
+		return p.errAt(tok.Range, "%s contains an interpolation or directive sequence; escape it as $${ or %%%%{", name)
+	}
+	return p.unexpectedLiteralToken(name, tok)
+}
+
+func (p *parser) unexpectedLiteralToken(name string, tok hclsyntax.Token) error {
+	return p.errAt(tok.Range, "%s: unexpected %s in literal", name, tok.Type)
+}
+
+// literalDiagError renders the first error diagnostic from HCL lexical or
+// escape decoding, naming the attribute it occurred in.
+func (p *parser) literalDiagError(name string, diags hcl.Diagnostics) error {
+	for _, d := range diags {
+		if d == nil || d.Severity != hcl.DiagError {
+			continue
+		}
+		loc := "line 1, col 1"
+		if d.Subject != nil {
+			loc = fmt.Sprintf("line %d, col %d", d.Subject.Start.Line, d.Subject.Start.Column)
+		}
+		msg := d.Summary
+		if d.Detail != "" && d.Detail != d.Summary {
+			msg = fmt.Sprintf("%s — %s", msg, d.Detail)
+		}
+		return fmt.Errorf("%s: %s: %s: %s", p.path, loc, name, msg)
+	}
+	return fmt.Errorf("%s: %s: invalid literal", p.path, name)
+}
+
+// decodeList decodes the expression at r as a tuple of quoted strings. Every
+// element must be a quoted string literal — no numbers, booleans, nested
+// tuples, or other expressions.
+func (p *parser) decodeList(attr *hclsyntax.Attribute, name string) ([]string, error) {
+	expr := attr.Expr
+	tuple, ok := expr.(*hclsyntax.TupleConsExpr)
+	if !ok {
+		return nil, p.errAt(expr.Range(), "%s must be a list of quoted strings", name)
+	}
+	items := make([]string, 0, len(tuple.Exprs))
+	for i, el := range tuple.Exprs {
+		if _, ok := el.(*hclsyntax.TemplateExpr); !ok {
+			return nil, p.errAt(el.Range(), "%s: item %d must be a quoted string", name, i)
+		}
+		s, err := p.decodeLiteral(el.Range(), el, fmt.Sprintf("%s[%d]", name, i), false)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, s)
+	}
+	return items, nil
+}
+
+// decodeBool decodes the expression at attr as a boolean literal.
+func (p *parser) decodeBool(attr *hclsyntax.Attribute) (bool, error) {
+	expr := attr.Expr
+	lv, ok := expr.(*hclsyntax.LiteralValueExpr)
+	if !ok || lv.Val.IsNull() || !lv.Val.Type().Equals(cty.Bool) {
+		return false, p.errAt(expr.Range(), "%s must be a boolean", attr.Name)
+	}
+	if lv.Val == cty.True {
+		return true, nil
+	}
+	if lv.Val == cty.False {
+		return false, nil
+	}
+	return false, p.errAt(expr.Range(), "%s must be a boolean", attr.Name)
+}
+
+// decodeInt decodes the expression at attr as a non-negative decimal integer
+// literal. The source text must be decimal digits — no sign, no hex, no
+// decimal point — and must fit in the existing signed integer range; overflow
+// fails here, before engine-specific checks.
+func (p *parser) decodeInt(attr *hclsyntax.Attribute) (int, error) {
+	expr := attr.Expr
+	lv, ok := expr.(*hclsyntax.LiteralValueExpr)
+	if !ok || lv.Val.IsNull() || !lv.Val.Type().Equals(cty.Number) {
+		return 0, p.errAt(expr.Range(), "%s must be a non-negative decimal integer", attr.Name)
+	}
+	r := expr.Range()
+	if r.End.Byte > len(p.src) {
+		return 0, p.errAt(r, "%s must be a non-negative decimal integer", attr.Name)
+	}
+	digits := string(p.src[r.Start.Byte:r.End.Byte])
+	if len(digits) == 0 {
+		return 0, p.errAt(r, "%s must be a non-negative decimal integer", attr.Name)
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return 0, p.errAt(r, "%s must be a non-negative decimal integer literal, got %q", attr.Name, digits)
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, p.errAt(r, "%s value %q does not fit in the platform integer range", attr.Name, digits)
+	}
+	return n, nil
 }

@@ -101,7 +101,7 @@ func planCmd(dir string, args []string, out, err io.Writer) int {
 		reportError(err, "plan", "cannot read %s: %v", path, readErr)
 		return exitCodeFailure
 	}
-	doc, parseErr := desired.Parse(string(content))
+	doc, parseErr := desired.Parse(path, content)
 	if parseErr != nil {
 		reportError(err, "plan", "%s", parseErr)
 		return exitCodeFailure

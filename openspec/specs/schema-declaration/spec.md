@@ -7,17 +7,21 @@ Developers declare the target state of a database in a single file per project, 
 ## Requirements
 
 ### Requirement: Desired-state file per project
-Each project SHALL have one desired-state file at the project root, named `strata.hcl` — the sole source of desired state; the CLI never rewrites it. It SHALL be written in the project's declared grammar: typed sections for supported object kinds, opaque raw-text bodies for stored procedures, functions, triggers, and views, `temporal` and `partitioning` attributes for temporal and partitioned tables. SQL Server only in v0.1.
+Each project SHALL have one desired-state file at the project root, named `strata.hcl` — the sole source of desired state; the CLI never rewrites it. It SHALL use native HCL v2 syntax with Strata's typed blocks for supported object kinds, opaque SQL bodies for stored procedures, functions, triggers, and views, and `temporal` and `partitioning` attributes on tables. SQL Server only in v0.1.
 
 #### Scenario: Opaque bodies are preserved exactly
-- **WHEN** the parser reads a body for a stored procedure, function, trigger, or view
-- **THEN** the body is literal text — never interpolated, parsed, or type-checked — and a body containing a literal template-looking sequence is preserved exactly
-- **WHEN** the declared table carries `temporal` or `partitioning`
-- **THEN** the engine derives the history table / partition function and scheme from the attribute
+- **WHEN** a stored procedure, function, DML trigger, database-scoped DDL trigger, or view declares `body` as a plain HCL heredoc (`<<DELIMITER`, not `<<-DELIMITER`) or an escaped HCL quoted literal
+- **THEN** the SQL passed to the engine is exactly the UTF-8 bytes represented by the literal after HCL delimiter and escape decoding, with no interpolation, SQL parsing, type checking, indentation stripping, line-ending conversion, trimming, or Unicode normalization
+- **AND** `$${` and `%%{` produce literal `${` and `%{` respectively; a plain heredoc keeps all payload line endings (including the last one before the closing delimiter), and a quoted literal adds no bytes at either end
+
+#### Scenario: Table attributes still derive engine objects
+- **WHEN** a declared table carries `temporal` or `partitioning`
+- **THEN** the engine derives the history table or partition function and scheme from the attribute
 
 #### Scenario: Init creates the file atomically
 - **WHEN** the developer runs `strata init` in a project directory with no existing `strata.hcl` and no stale temporary file
-- **THEN** `strata.hcl` is created at the project root (temporary file, then exclusive-or-fail atomic publication — if the file appears between the check and publication, `init` fails without overwriting), with typed sections for the supported object kinds and an explicit `default_schema` naming a schema declared in the file (a file that omits `default_schema`, or names a schema it does not declare, fails validation); no procedural definitions are written; the freshly initialized file passes `strata validate`; the CLI exits 0 and reports the file path
+- **THEN** `strata.hcl` is created at the project root (temporary file, then exclusive-or-fail atomic publication — if the file appears between the check and publication, `init` fails without overwriting), contains an explicit `default_schema = "dbo"` and the native HCL block `schema "dbo" {}`, and contains no procedural definitions; the freshly initialized file passes `strata validate`; the CLI exits 0 and reports the file path
+- **AND** a file that omits `default_schema` or names a schema it does not declare still fails validation
 
 #### Scenario: Init refuses to overwrite an existing file
 - **WHEN** the developer runs `strata init` and `strata.hcl` already exists at the project root
@@ -29,7 +33,7 @@ Each project SHALL have one desired-state file at the project root, named `strat
 
 #### Scenario: Init fails on a publication conflict
 - **WHEN** `strata init` publishes and a `strata.hcl` appears between the check and publication (a competing init)
-- **THEN** the CLI reports the conflicting path, the temporary file is handled per the stale-cleanup rule, and `init` exits non-zero; the existing file is never overwritten
+- **THEN** the CLI reports the conflicting path, exits non-zero, and leaves the existing file untouched; the temporary file is handled per the stale-cleanup rule
 
 #### Scenario: Init cleans stale temporary files
 - **WHEN** an init invocation — a first run, the existing-file refusal path, or any rerun — finds a stale temporary file left by an interrupted run or a handled failure
@@ -98,3 +102,49 @@ The desired-state file SHALL contain only SQL Server database-scoped data object
 #### Scenario: Validate rejects built-in types not in the SQL Server 2022 set
 - **WHEN** the developer declares a built-in type with an invalid shape — an unknown type name, or malformed parameter syntax (shape and the type name are checked against the SQL Server 2022 built-in type set; parameter ranges are reported at apply time, not validate time)
 - **THEN** `strata validate` exits non-zero and names the declaration
+
+### Requirement: Declarations use native HCL with literal values
+Strata SHALL require one quoted name label per block and the existing per-kind attributes and nesting. Attributes SHALL use only the permitted forms: quoted strings, Boolean literals, decimal integers, tuples of quoted strings, or plain heredocs for procedural bodies. Duplicate attributes in one body, wrong-shaped values including `null`, and non-literal expressions or active templates SHALL be rejected without evaluation. SQL Server only in v0.1.
+
+#### Scenario: Native HCL layout does not change the declaration
+- **WHEN** a valid declaration uses a native HCL block comment, an empty schema block, or a multiline tuple of comma-separated quoted strings
+- **THEN** `strata validate` exits 0 and reports the file valid; the syntax does not change the declared objects, their defaults, or their order
+
+#### Scenario: Duplicate attributes and expressions are rejected at their source
+- **WHEN** a developer repeats an attribute in one body, uses an expression rather than its allowed literal shape (including constant arithmetic, a variable reference, a function call, or a comprehension), or writes an unescaped template interpolation or directive in a string
+- **THEN** `strata validate` names the offending attribute or construct and its file, line, and column, exits non-zero, and neither modifies the file nor contacts a database
+- **AND** using the same attribute name in separate valid blocks is still allowed
+
+#### Scenario: Bare block names are rejected
+- **WHEN** a developer writes a known block with an unquoted label, such as `schema dbo {}`
+- **THEN** `strata validate` identifies the label and its location, exits non-zero, and neither modifies the file nor contacts a database
+
+### Requirement: String decoding preserves bytes
+Decoded labels and string values SHALL preserve exactly the UTF-8 bytes represented after HCL delimiter and escape decoding with no Unicode normalization. This includes object names, references, SQL-valued attributes, tuple elements, and procedural bodies. SQL Server only in v0.1.
+
+#### Scenario: String bytes reach the declared schema unchanged
+- **WHEN** a quoted label or string value contains a decomposed Unicode sequence, including in computed-column text or a CHECK or DEFAULT expression
+- **THEN** the decoded value retains the represented sequence byte-for-byte; it is not replaced with the precomposed spelling
+
+#### Scenario: Body syntax that would strip indentation is rejected
+- **WHEN** a developer writes a procedural `body` using an indented (`<<-DELIMITER`) heredoc
+- **THEN** `strata validate` names the body attribute and its location, exits non-zero, and neither modifies the file nor contacts a database
+
+### Requirement: Declaration integers retain their range
+Integer-valued attributes SHALL use non-negative decimal digits and SHALL fit in the existing signed integer range of the Strata build: a maximum of 2,147,483,647 on 32-bit and 9,223,372,036,854,775,807 on 64-bit. Overflow SHALL fail before engine-specific declaration checks. SQL Server only in v0.1.
+
+#### Scenario: Integer overflow is rejected before engine checks
+- **WHEN** an integer-valued attribute exceeds the build's maximum by one and the same file contains an unknown SQL Server built-in type name
+- **THEN** `strata validate` identifies the overflowing value and its location, exits non-zero without reporting a type-name diagnostic, and does not contact a database
+
+### Requirement: The declaration has one supported syntax
+Strata SHALL accept only its native HCL subset. HCL JSON, file imports, and legacy syntax fallback SHALL NOT be supported. The migration guidance SHALL explain how to preserve literal values even when the legacy file passes native validation. SQL Server only in v0.1.
+
+#### Scenario: Legacy syntax requires a manual edit
+- **WHEN** `strata validate`, `strata plan`, `strata apply`, or `strata status` reads a file with a brace-less schema declaration, triple-quoted string, or another legacy form that is not valid in the declared native HCL subset
+- **THEN** the command exits non-zero with a diagnostic locating the offending declaration, does not rewrite it, and does not connect to the database or execute SQL
+- **AND** the developer can correct the file and rerun validation; applying a file whose raw bytes differ from the reviewed file requires a fresh reviewed plan, while restoring the exact reviewed bytes does not itself invalidate an otherwise eligible artifact
+
+#### Scenario: Migration guidance covers syntax valid under both parsers
+- **WHEN** a developer converts an old declaration that contains literal template openers in labels or string values
+- **THEN** the migration guidance explains that these must be escaped even in old files that pass native validation without edits; it shows the native spellings `$${`, `%%{`, `$$${`, and `%%%{` for the literal bytes `${`, `%{`, `$${`, and `%%{` respectively

@@ -115,7 +115,7 @@ func TestNormalizeBodyPunctuationIsPreserved(t *testing.T) {
 
 func proceduralDoc(t *testing.T, body string) *desired.Document {
 	t.Helper()
-	doc, err := desired.Parse("default_schema = \"dbo\"\n" + body)
+	doc, err := desired.Parse("strata.hcl", []byte("default_schema = \"dbo\"\n"+body))
 	require.NoError(t, err)
 	return doc
 }
@@ -124,23 +124,26 @@ func procFixture(t *testing.T) *desired.Document {
 	t.Helper()
 	return proceduralDoc(t, `
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id, name FROM dbo.users WHERE status = 'active' AND x = '{{name}}'
-"""
+BODY_END
 }
 
 procedure "CreateUser" {
-  body = """
+  body = <<BODY_END
+
 CREATE PROCEDURE dbo.CreateUser @name nvarchar(50)
 AS
 BEGIN
   INSERT INTO dbo.users (name) VALUES (@name)
 END
-"""
+BODY_END
 }
 
 function "GetUserCount" {
-  body = """
+  body = <<BODY_END
+
 CREATE FUNCTION dbo.GetUserCount()
 RETURNS int
 AS
@@ -148,27 +151,29 @@ BEGIN
   DECLARE @c int = (SELECT COUNT(*) FROM dbo.users)
   RETURN @c
 END
-"""
+BODY_END
 }
 
 trigger "trg_users_insert" {
-  body = """
+  body = <<BODY_END
+
 CREATE TRIGGER dbo.trg_users_insert ON dbo.users AFTER INSERT
 AS
 BEGIN
   SELECT 1
 END
-"""
+BODY_END
 }
 
 ddl_trigger "trg_ddl_database" {
-  body = """
+  body = <<BODY_END
+
 CREATE TRIGGER trg_ddl_database ON ALL SERVER FOR DROP_TABLE
 AS
 BEGIN
   SELECT 1
 END
-"""
+BODY_END
 }
 `)
 }
@@ -368,14 +373,17 @@ func TestCompareProceduralsMissingDDLTriggerProducesCreateDelta(t *testing.T) {
 func TestCompareProceduralsEmptyBodyIsRefused(t *testing.T) {
 	doc := proceduralDoc(t, `
 view "empty_view" {
-  body = """
-"""
+  body = <<BODY_END
+
+
+BODY_END
 }
 
 procedure "empty_proc" {
-  body = """
+  body = <<BODY_END
 
-"""
+
+BODY_END
 }
 `)
 	snap := &engine.Snapshot{Target: "localhost"}
@@ -392,10 +400,11 @@ procedure "empty_proc" {
 func TestCompareProceduralsCommentOnlyBodyIsRefused(t *testing.T) {
 	doc := proceduralDoc(t, `
 procedure "comment_only" {
-  body = """
+  body = <<BODY_END
+
 -- just a comment
 /* and a block one */
-"""
+BODY_END
 }
 `)
 	snap := &engine.Snapshot{Target: "localhost"}
@@ -430,13 +439,14 @@ func TestCompareProceduralsDDLTriggerKindDrift(t *testing.T) {
 	// declared DDL trigger vs a live DML trigger under the same name
 	doc := proceduralDoc(t, `
 ddl_trigger "trg_ddl_kind" {
-  body = """
+  body = <<BODY_END
+
 CREATE TRIGGER trg_ddl_kind ON ALL SERVER FOR DROP_TABLE
 AS
 BEGIN
   SELECT 1
 END
-"""
+BODY_END
 }
 `)
 	snap := &engine.Snapshot{
@@ -475,8 +485,10 @@ func TestCompareProceduralsBodyWithoutCreatePrefixIsVerbatim(t *testing.T) {
 func TestCompareProceduralsEmptyTriggerBodyIsRefused(t *testing.T) {
 	doc := proceduralDoc(t, `
 trigger "empty_trigger" {
-  body = """
-"""
+  body = <<BODY_END
+
+
+BODY_END
 }
 `)
 	snap := &engine.Snapshot{Target: "localhost"}
@@ -507,13 +519,14 @@ func TestCompareProceduralsNilDeclarationsSkipped(t *testing.T) {
 func TestCompareProceduralsBlankLiveSettingsSkipped(t *testing.T) {
 	doc := proceduralDoc(t, `
 procedure "blank_settings" {
-  body = """
+  body = <<BODY_END
+
 CREATE PROCEDURE dbo.blank_settings
 AS
 BEGIN
   SELECT 1
 END
-"""
+BODY_END
 }
 `)
 	snap := &engine.Snapshot{

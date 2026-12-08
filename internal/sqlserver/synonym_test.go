@@ -13,10 +13,9 @@ import (
 
 func synonymFixture(t *testing.T) (*desired.Document, *engine.Snapshot) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-schema "other"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+schema "other" {}
 table "users" {
   column "id" { type = "int" }
 }
@@ -26,15 +25,16 @@ table "orgs" {
 }
 
 view "v_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users
-"""
+BODY_END
 }
 
 synonym "s_users" {
   target = "dbo.users"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -95,10 +95,9 @@ func TestCompareSynonymsBaseSchemaDriftRetargets(t *testing.T) {
 // the live record's base schema — an aligned cross-schema target produces no delta.
 func TestCompareSynonymsCrossSchemaTargetIsAligned(t *testing.T) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-schema "other"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+schema "other" {}
 table "users" {
   column "id" { type = "int" }
 }
@@ -110,7 +109,7 @@ table "orgs" {
 synonym "s_users" {
   target = "other.orgs"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:   "localhost",
@@ -310,9 +309,8 @@ func TestCompareSynonymsEmptyPartsAreRefused(t *testing.T) {
 // two-part live record.
 func TestCompareSynonymsOnePartTargetResolvesToDefaultSchema(t *testing.T) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" { type = "int" }
 }
@@ -320,7 +318,7 @@ table "users" {
 synonym "s_users" {
   target = "users"
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",

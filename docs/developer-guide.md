@@ -13,12 +13,16 @@ specs.
   `status`), the review gate, the hash-locked apply path, the exclusive apply
   lock, and the history append. Exit code `2` on every failure path, `0` on
   success.
-- `internal/desired` — the desired-state parser (HCL-family grammar: typed
-  structural sections, opaque raw-text bodies for stored procedures, functions,
-  triggers, and views, `temporal` and `partitioning` attributes on tables) and
-  offline validation (syntax, default_schema, duplicates — case-insensitive for
-  detection, byte-exact for drift — FK targets, synonym targets, unresolved
-  references, built-in types, engine-derived objects). No database imports.
+- `internal/desired` — the desired-state parser: native HCL v2
+  (`github.com/hashicorp/hcl/v2`) with a strict literal-only schema decode —
+  typed structural sections, opaque raw-text bodies for stored procedures,
+  functions, triggers, and views, `temporal` and `partitioning` attributes on
+  tables. Literals are decoded byte-exactly through HCL's own escape rules —
+  never through cty values, which NFC-normalize — and expressions are never
+  evaluated. Offline validation (syntax, default_schema, duplicates —
+  case-insensitive for detection, byte-exact for drift — FK targets, synonym
+  targets, unresolved references, built-in types, engine-derived objects). No
+  database imports.
 - `internal/engine` — the engine seam: the `Engine` interface, the registry
   (`Register`/`Lookup`), the fresh read-only snapshot (one 30s whole-snapshot
   bound, per-section goroutine cancellation, completeness failure), snapshot

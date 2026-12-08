@@ -14,7 +14,7 @@ import (
 // definitions.
 const initTemplate = `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `
 
 // tmpFileName is the fixed name the in-flight temp file lives under, so a

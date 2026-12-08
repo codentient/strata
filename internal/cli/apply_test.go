@@ -212,7 +212,7 @@ func TestApplyRefusesMissingDesiredFile(t *testing.T) {
 func TestApplyRefusesInvalidDesiredFile(t *testing.T) {
 	dir, eng, _, _ := eligibleFixture(t, "localhost")
 	// Same-name duplicate declared tables must be rejected by the validator.
-	writeFile(t, dir, "default_schema = \"dbo\"\n\nschema \"dbo\"\n\ntable \"users\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n\ntable \"users\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n")
+	writeFile(t, dir, "default_schema = \"dbo\"\n\nschema \"dbo\" {}\n\ntable \"users\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n\ntable \"users\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n")
 
 	code, _, errOut := applyIn(t, dir, "localhost")
 	assert.Equal(t, 2, code)
@@ -224,7 +224,7 @@ func TestApplyRefusesStaleDesiredFile(t *testing.T) {
 	dir, eng, _, _ := eligibleFixture(t, "localhost")
 	// A different but still valid declaration: the file no longer matches
 	// the hash recorded in the artifact.
-	writeFile(t, dir, "default_schema = \"dbo\"\n\nschema \"dbo\"\n\ntable \"accounts\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n")
+	writeFile(t, dir, "default_schema = \"dbo\"\n\nschema \"dbo\" {}\n\ntable \"accounts\" {\n  column \"id\" {\n    type = \"int\"\n  }\n}\n")
 
 	code, _, errOut := applyIn(t, dir, "localhost")
 	assert.Equal(t, 2, code)

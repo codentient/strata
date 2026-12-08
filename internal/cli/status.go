@@ -90,7 +90,7 @@ func statusCmd(dir string, args []string, out, errOut io.Writer) int {
 		reportError(errOut, "status", "cannot read %s: %v", path, readErr)
 		return exitCodeFailure
 	}
-	doc, parseErr := desired.Parse(string(content))
+	doc, parseErr := desired.Parse(path, content)
 	if parseErr != nil {
 		reportError(errOut, "status", "%s", parseErr)
 		return exitCodeFailure

@@ -13,8 +13,7 @@ import (
 func validFile() string {
 	return `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "orgs" {
   column "id" {
     type = "bigint"
@@ -46,36 +45,41 @@ table "users" {
 }
 
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id, name FROM dbo.users WHERE id > 0
-"""
+BODY_END
 }
 
 procedure "sp_do_work" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 
 function "fn_status" {
-  body = """
+  body = <<BODY_END
+
 RETURNS int
 BEGIN RETURN 1 END
-"""
+BODY_END
 }
 
 trigger "tr_users_insert" {
-  body = """
+  body = <<BODY_END
+
 AFTER INSERT ON dbo.users
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }
 
 ddl_trigger "tr_ddl_db" {
-  body = """
+  body = <<BODY_END
+
 AFTER CREATE TABLE ON DATABASE
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }
 
 type "money_usd" {
@@ -98,7 +102,7 @@ synonym "sync_orgs" {
 
 func parseAndValidate(t *testing.T, file string) []Diagnostic {
 	t.Helper()
-	doc, err := Parse(file)
+	doc, err := Parse("strata.hcl", []byte(file))
 	require.NoError(t, err, "test file must parse cleanly")
 	return Validate(doc)
 }
@@ -146,7 +150,7 @@ func TestValidateRejectsUnresolvableDefaultSchema(t *testing.T) {
 
 func TestValidateRejectsDuplicateSchema(t *testing.T) {
 	file := validFile() + `
-schema "dbo"
+schema "dbo" {}
 `
 	assertRule(t, file, "duplicate name")
 }
@@ -154,9 +158,10 @@ schema "dbo"
 func TestValidateRejectsDuplicateDDLTrigger(t *testing.T) {
 	file := validFile() + `
 ddl_trigger "tr_ddl_db" {
-  body = """
+  body = <<BODY_END
+
 AFTER CREATE TABLE ON DATABASE
-"""
+BODY_END
 }
 `
 	assertRule(t, file, "duplicate name")
@@ -165,9 +170,10 @@ AFTER CREATE TABLE ON DATABASE
 func TestValidateRejectsDuplicateSchemaScopedObject(t *testing.T) {
 	file := validFile() + `
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `
 	assertRule(t, file, "duplicate name")
@@ -303,9 +309,10 @@ func TestValidateRejectsInvalidUDTBase(t *testing.T) {
 func TestValidateRejectsEngineDerivedObject(t *testing.T) {
 	file := validFile() + `
 history_table "users_history" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `
 	assertRule(t, file, "engine-derived object")
@@ -368,9 +375,10 @@ func TestValidateRejectsUnsupportedIndexKind(t *testing.T) {
 func TestValidateRejectsUnsupportedViewIndexKind(t *testing.T) {
 	file := validFile() + `
 view "v_indexed" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
   index "ix_v_indexed" {
     kind = "not-a-kind"
     columns = ["id"]
@@ -390,9 +398,10 @@ func TestValidateIgnoresReferencesInsideOpaqueBodies(t *testing.T) {
 func TestValidateIsCaseInsensitiveForDuplicates(t *testing.T) {
 	file := validFile() + `
 view "Active_Users" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `
 	assertRule(t, file, "duplicate name")
@@ -411,9 +420,10 @@ func TestValidateChecksSynonymTargetSchema(t *testing.T) {
 func TestValidateIsDeterministic(t *testing.T) {
 	file := validFile() + `
 history_table "bad" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `
 	a := parseAndValidate(t, file)
@@ -424,11 +434,18 @@ SELECT 1
 	}
 }
 
-// A file with a body containing template-looking sequences validates.
+// A file with a body containing template-looking sequences validates, and
+// the escaped marker decodes to the literal bytes it represents.
 func TestValidateAcceptsBodyWithTemplateSequences(t *testing.T) {
 	file := validFile()
-	file = strings.Replace(file, "SELECT 1\n\"\"\"", "SELECT \"{{name}}\" , \"${template}\"\n\"\"\"", 1)
-	assertClean(t, file)
+	converted := strings.Replace(file, "SELECT 1\nBODY_END", "SELECT \"{{name}}\" , \"$${template}\"\nBODY_END", 1)
+	require.NotEqual(t, file, converted, "the fixture conversion must apply to validFile's heredoc body")
+	assertClean(t, converted)
+	doc, err := Parse("strata.hcl", []byte(converted))
+	require.NoError(t, err)
+	require.Len(t, doc.Procedures, 1)
+	assert.Contains(t, doc.Procedures[0].Body, "${template}")
+	assert.Contains(t, doc.Procedures[0].Body, "{{name}}")
 }
 
 func TestValidateRejectsEmptyColumnType(t *testing.T) {
@@ -566,9 +583,10 @@ table "paren_missing" {
 func TestValidateRejectsDuplicateViewIndex(t *testing.T) {
 	file := validFile() + `
 view "v_dup_view" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
   index "ix_dup" {
     kind = "nonclustered"
     columns = ["id"]
@@ -611,9 +629,10 @@ func TestValidateRejectsHistorySectionAsUnsupported(t *testing.T) {
 	// simply an unknown kind.
 	file := validFile() + `
 history "users_history" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }
 `
 	assertRule(t, file, "unsupported kind")
@@ -633,7 +652,7 @@ table "qualified_udt_bad_schema" {
 func TestValidateRejectsEmptySchemaName(t *testing.T) {
 	file := `default_schema = "dbo"
 
-schema ""
+schema "" {}
 `
 	assertRule(t, file, "required")
 }
@@ -707,8 +726,8 @@ func TestValidateRejectsEmptySchemaAndDefaultSchemaConsistency(t *testing.T) {
 	// duplicate-pass cascade.
 	file := `default_schema = "dbo"
 
-schema ""
-schema ""
+schema "" {}
+schema "" {}
 `
 	diags := parseAndValidate(t, file)
 	count := 0

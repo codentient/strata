@@ -20,8 +20,7 @@ import (
 // aligned column — the same file plan_test.go and validate_test.go use.
 const statusValidFile = `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -160,7 +159,7 @@ func TestStatusNeverReportsEngineDerivedAsExtra(t *testing.T) {
 	// Declares only the default schema — nothing else.
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `)
 
 	snap := &engine.Snapshot{
@@ -187,7 +186,7 @@ func TestStatusNeverReportsSkippedSynonymAsExtra(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `)
 
 	// A three-part live synonym matching no declaration — unsupported form.
@@ -210,8 +209,7 @@ func TestStatusBlockedSynonymIsReportedAndNonZero(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -339,7 +337,7 @@ func TestStatusInvalidDocumentRefusesBeforeConnect(t *testing.T) {
 	// Valid HCL, but the default schema is not declared — a validation error.
 	writeFile(t, dir, `default_schema = "missing"
 
-schema "dbo"
+schema "dbo" {}
 `)
 
 	eng := &fakeEngine{name: "SQL Server", snapshot: &engine.Snapshot{}}
@@ -530,8 +528,7 @@ func TestStatusReportsEveryMissingKind(t *testing.T) {
 			"type",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 type "legacy_usd" {
   base = "money"
 }`,
@@ -541,8 +538,7 @@ type "legacy_usd" {
 			"sequence",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 sequence "seq_users" {
   start = 1
   increment = 1
@@ -553,12 +549,12 @@ sequence "seq_users" {
 			"view",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT id FROM dbo.users WHERE id > 0
-"""
+BODY_END
 }`,
 			"missing: view [dbo].[active_users]",
 		},
@@ -566,12 +562,12 @@ SELECT id FROM dbo.users WHERE id > 0
 			"procedure",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 procedure "sp_do_work" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }`,
 			"missing: procedure [dbo].[sp_do_work]",
 		},
@@ -579,13 +575,13 @@ SELECT 1
 			"function",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 function "fn_status" {
-  body = """
+  body = <<BODY_END
+
 RETURNS int
 BEGIN RETURN 1 END
-"""
+BODY_END
 }`,
 			"missing: function [dbo].[fn_status]",
 		},
@@ -593,13 +589,13 @@ BEGIN RETURN 1 END
 			"dml trigger",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 trigger "tr_users_insert" {
-  body = """
+  body = <<BODY_END
+
 AFTER INSERT ON dbo.users
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`,
 			"missing: trigger [dbo].[tr_users_insert]",
 		},
@@ -607,13 +603,13 @@ AS BEGIN SELECT 1 END
 			"ddl trigger",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 ddl_trigger "tr_ddl_db" {
-  body = """
+  body = <<BODY_END
+
 AFTER CREATE TABLE ON DATABASE
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`,
 			"missing: ddl_trigger [tr_ddl_db]",
 		},
@@ -621,8 +617,7 @@ AS BEGIN SELECT 1 END
 			"synonym",
 			`default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "orgs" {
   column "id" {
     type = "int"
@@ -656,8 +651,7 @@ synonym "sync_orgs" {
 func TestStatusReportsEveryExtraKind(t *testing.T) {
 	baseFile := `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -763,7 +757,7 @@ func TestStatusExtraConstraintOnUndeclaredTableIsSkipped(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `)
 
 	// The users table itself is extra; its constraint must not be reported twice.
@@ -788,7 +782,7 @@ schema "dbo"
 func TestStatusReportsEveryChangedKind(t *testing.T) {
 	baseFile := `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `
 	cases := []struct {
 		name        string
@@ -822,9 +816,10 @@ schema "dbo"
 		{
 			"view",
 			`view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }`,
 			func(s *engine.Snapshot) {
 				s.Views = append(s.Views, engine.ViewRecord{Schema: "dbo", Name: "active_users", Body: "SELECT 2"})
@@ -834,9 +829,10 @@ SELECT 1
 		{
 			"procedure",
 			`procedure "sp_do_work" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }`,
 			func(s *engine.Snapshot) {
 				s.Routines = append(s.Routines, engine.RoutineRecord{Schema: "dbo", Name: "sp_do_work", Kind: "procedure", Body: "SELECT 2"})
@@ -846,10 +842,11 @@ SELECT 1
 		{
 			"function",
 			`function "fn_status" {
-  body = """
+  body = <<BODY_END
+
 RETURNS int
 BEGIN RETURN 1 END
-"""
+BODY_END
 }`,
 			func(s *engine.Snapshot) {
 				s.Routines = append(s.Routines, engine.RoutineRecord{Schema: "dbo", Name: "fn_status", Kind: "function", Body: "RETURNS int BEGIN RETURN 2 END"})
@@ -859,10 +856,11 @@ BEGIN RETURN 1 END
 		{
 			"dml trigger",
 			`trigger "tr_users_insert" {
-  body = """
+  body = <<BODY_END
+
 AFTER INSERT ON dbo.users
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`,
 			func(s *engine.Snapshot) {
 				s.Triggers = append(s.Triggers, engine.TriggerRecord{Schema: "dbo", Name: "tr_users_insert", Kind: "dml", Body: "AFTER INSERT ON dbo.users AS BEGIN SELECT 2 END"})
@@ -872,10 +870,11 @@ AS BEGIN SELECT 1 END
 		{
 			"ddl trigger",
 			`ddl_trigger "tr_ddl_db" {
-  body = """
+  body = <<BODY_END
+
 AFTER CREATE TABLE ON DATABASE
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`,
 			func(s *engine.Snapshot) {
 				s.Triggers = append(s.Triggers, engine.TriggerRecord{Name: "tr_ddl_db", Kind: "ddl", Body: "AFTER CREATE TABLE ON DATABASE AS BEGIN SELECT 2 END"})
@@ -944,7 +943,7 @@ func TestStatusSkippedEmptyNameRows(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `)
 
 	// Garbage live rows carry no identity — they are never reported and
@@ -975,13 +974,13 @@ func TestStatusMissingTriggerInOtherSchema(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 trigger "tr_users_insert" {
-  body = """
+  body = <<BODY_END
+
 AFTER INSERT ON dbo.users
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`)
 
 	// A live DML trigger with the same name in another schema is a different
@@ -1023,13 +1022,13 @@ func TestStatusDeclaredTriggerWithSameLiveNameOfWrongKind(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 trigger "tr_users_insert" {
-  body = """
+  body = <<BODY_END
+
 AFTER INSERT ON dbo.users
 AS BEGIN SELECT 1 END
-"""
+BODY_END
 }`)
 
 	// Live DDL trigger with the same name — a different object, never the
@@ -1069,8 +1068,7 @@ func TestStatusExtraSynonymInOtherSchemaIsReported(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "orgs" {
   column "id" {
     type = "int"
@@ -1122,8 +1120,7 @@ func TestStatusDeclaredIndexMatchedByLiveIndexIsNotExtra(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -1150,12 +1147,12 @@ func TestStatusReportsExtraIndexOnDeclaredView(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 view "active_users" {
-  body = """
+  body = <<BODY_END
+
 SELECT 1
-"""
+BODY_END
 }`)
 
 	snap := &engine.Snapshot{

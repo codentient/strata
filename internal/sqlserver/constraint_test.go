@@ -13,9 +13,8 @@ import (
 
 func constraintFixture(t *testing.T) (*desired.Document, *engine.Snapshot) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" { type = "int" }
   column "org_id" { type = "int" }
@@ -44,7 +43,7 @@ table "users" {
     expression = "0"
   }
 }
-`)
+`))
 	require.NoError(t, err)
 
 	snap := &engine.Snapshot{

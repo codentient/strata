@@ -34,7 +34,7 @@ func TestInitCreatesFreshFile(t *testing.T) {
 	assert.Contains(t, string(content), `schema "dbo"`)
 
 	// The freshly initialized file parses as a valid desired-state document.
-	doc, err := desired.Parse(string(content))
+	doc, err := desired.Parse("strata.hcl", []byte(string(content)))
 	require.NoError(t, err)
 	assert.Equal(t, "dbo", doc.DefaultSchema)
 	require.Len(t, doc.Schemas, 1)

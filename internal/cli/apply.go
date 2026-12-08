@@ -294,7 +294,7 @@ func applyCmd(dir string, args []string, out, errOut io.Writer) int {
 		reportError(errOut, "apply", "cannot read %s: %v", path, readErr)
 		return finishApply(dir, applyOutcome{exitCodeFailure, refuses(&art, rawBytes, "", now())}, errOut)
 	}
-	doc, parseErr := desired.Parse(string(content))
+	doc, parseErr := desired.Parse(path, content)
 	if parseErr != nil {
 		reportError(errOut, "apply", "%s", parseErr)
 		return finishApply(dir, applyOutcome{exitCodeFailure, refuses(&art, rawBytes, "", now())}, errOut)

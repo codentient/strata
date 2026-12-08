@@ -13,9 +13,8 @@ import (
 
 func tableFixture(t *testing.T) (*desired.Document, *engine.Snapshot) {
 	t.Helper()
-	doc, err := desired.Parse(`default_schema = "dbo"
-schema "dbo"
-
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -37,7 +36,7 @@ table "users" {
     include = ["email"]
   }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -107,9 +106,14 @@ func TestCompareStructuralColumnTypeDrift(t *testing.T) {
 
 func TestCompareStructuralColumnTypeNarrowingIsFlagged(t *testing.T) {
 	// A declared int narrows the live bigint — the planner must classify this destructive.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "qty" { type = "int" null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "qty" {
+    type = "int"
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -176,9 +180,13 @@ func TestCompareStructuralColumnIdentityDrift(t *testing.T) {
 }
 
 func TestCompareStructuralColumnComputedDrift(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "normalized_name" { computed = "lower(name)" } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "normalized_name" {
+    computed = "lower(name)"
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -192,9 +200,15 @@ table "odds" { column "normalized_name" { computed = "lower(name)" } }
 
 func TestCompareStructuralColumnSparseDrift(t *testing.T) {
 	// A sparse-only column (computed columns cannot be sparse).
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "notes" { type = "nvarchar" length = 255 sparse = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "notes" {
+    type = "nvarchar"
+    length = 255
+    sparse = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -248,12 +262,12 @@ func TestCompareStructuralIndexDriftProducesDropAndCreate(t *testing.T) {
 }
 
 func TestCompareStructuralTypeDriftProducesDropRecreate(t *testing.T) {
-	doc2, err := desired.Parse(`default_schema = "dbo"
+	doc2, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 type "Email" {
   base = "nvarchar"
   length = 255
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -270,12 +284,12 @@ type "Email" {
 }
 
 func TestCompareStructuralMissingTypeProducesCreateDelta(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 type "Email" {
   base = "nvarchar"
   length = 255
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 
@@ -287,12 +301,12 @@ type "Email" {
 }
 
 func TestCompareStructuralAlignedTypeProducesNoDelta(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 type "Email" {
   base = "nvarchar"
   length = 255
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -302,7 +316,7 @@ type "Email" {
 }
 
 func TestCompareStructuralSequenceDriftProducesDropRecreate(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 sequence "seq_users" {
   start = 1
   minimum = 1
@@ -310,7 +324,7 @@ sequence "seq_users" {
   increment = 1
   cycle = false
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -332,7 +346,7 @@ sequence "seq_users" {
 }
 
 func TestCompareStructuralAlignedSequenceProducesNoDelta(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 sequence "seq_users" {
   start = 1
   minimum = 1
@@ -340,7 +354,7 @@ sequence "seq_users" {
   increment = 1
   cycle = false
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -352,7 +366,7 @@ sequence "seq_users" {
 }
 
 func TestCompareStructuralMissingSequenceProducesCreateDelta(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 sequence "seq_users" {
   start = 1
   minimum = 1
@@ -360,7 +374,7 @@ sequence "seq_users" {
   increment = 2
   cycle = true
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 
@@ -381,11 +395,24 @@ func TestCompareStructuralNilArguments(t *testing.T) {
 func TestCompareStructuralOrderPreserved(t *testing.T) {
 	// The delta order is kind-grouped (tables, then types, then sequences)
 	// even when the declaration writes the sequence first.
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "s" { start = 1 maximum = 100 minimum = 1 increment = 1 cycle = false }
-table "orgs" { column "id" { type = "int" } }
-type "T" { base = "int" length = 0 }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "s" {
+  start = 1
+  minimum = 1
+  maximum = 100
+  increment = 1
+  cycle = false
+}
+table "orgs" {
+  column "id" {
+    type = "int"
+  }
+}
+type "T" {
+  base = "int"
+  length = 0
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 
@@ -423,9 +450,11 @@ func TestCompareStructuralNilEntriesInDocument(t *testing.T) {
 }
 
 func TestCompareStructuralTypeWithParameterizedBaseIsNotRewrapped(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "Money" { base = "decimal(18,2)" }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "Money" {
+  base = "decimal(18,2)"
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -437,16 +466,19 @@ type "Money" { base = "decimal(18,2)" }
 func TestCompareStructuralIndexIncludedOrderInsensitive(t *testing.T) {
 	// Included columns are a set, not an ordered list — the declaration
 	// order differs but the set is equal → aligned.
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 table "users" {
-  column "name" { type = "nvarchar" length = 50 }
+  column "name" {
+    type = "nvarchar"
+    length = 50
+  }
   index "IX_users_name" {
     kind = "nonclustered"
     columns = ["name"]
     include = ["a", "b"]
   }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -458,9 +490,15 @@ table "users" {
 }
 
 func TestCompareStructuralMissingSequenceDeltaSQLUsesDefaultSchema(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 5 maximum = 100 minimum = 1 increment = 1 cycle = true }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 5
+  minimum = 1
+  maximum = 100
+  increment = 1
+  cycle = true
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -469,11 +507,18 @@ sequence "seq_x" { start = 5 maximum = 100 minimum = 1 increment = 1 cycle = tru
 }
 
 func TestCompareStructuralClusteredIndexDelta(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "users" { column "id" { type = "int" }
-  index "PK_users" { kind = "clustered" unique = true columns = ["id"] }
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "users" {
+  column "id" {
+    type = "int"
+  }
+  index "PK_users" {
+    kind = "clustered"
+    unique = true
+    columns = ["id"]
+  }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -494,9 +539,15 @@ func TestCompareStructuralIndexKindDrift(t *testing.T) {
 }
 
 func TestCompareStructuralSequenceIncrementAndMaxDrift(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 1 maximum = 100 minimum = 1 increment = 2 cycle = false }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 1
+  minimum = 1
+  maximum = 100
+  increment = 2
+  cycle = false
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -511,11 +562,21 @@ sequence "seq_x" { start = 1 maximum = 100 minimum = 1 increment = 2 cycle = fal
 }
 
 func TestCompareStructuralIndexKeyLengthMismatch(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "users" { column "id" { type = "int" } column "name" { type = "nvarchar" length = 50 }
-  index "IX_users" { kind = "nonclustered" columns = ["id", "name"] }
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "users" {
+  column "id" {
+    type = "int"
+  }
+  column "name" {
+    type = "nvarchar"
+    length = 50
+  }
+  index "IX_users" {
+    kind = "nonclustered"
+    columns = ["id", "name"]
+  }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -549,9 +610,15 @@ func TestCompareStructuralIdentityDriftRecreatesColumn(t *testing.T) {
 
 func TestCompareStructuralSparseDriftRecreatesColumn(t *testing.T) {
 	// A sparse-only column (computed columns cannot be sparse).
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "notes" { type = "nvarchar" length = 255 sparse = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "notes" {
+    type = "nvarchar"
+    length = 255
+    sparse = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -569,9 +636,13 @@ table "odds" { column "notes" { type = "nvarchar" length = 255 sparse = true } }
 
 func TestCompareStructuralComputedDriftRecreatesColumn(t *testing.T) {
 	// A computed-only column (computed columns cannot be sparse).
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "normalized_name" { computed = "lower(name)" } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "normalized_name" {
+    computed = "lower(name)"
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -589,9 +660,13 @@ table "odds" { column "normalized_name" { computed = "lower(name)" } }
 func TestCompareStructuralComputedColumnRendersNoDataType(t *testing.T) {
 	// A computed column is emitted as "name AS expression" — no data type,
 	// no NULL, no sparse, no IDENTITY (SQL Server grammar).
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "odds" { column "normalized_name" { computed = "lower(name)" } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "odds" {
+  column "normalized_name" {
+    computed = "lower(name)"
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -801,9 +876,15 @@ func TestCompareStructuralMixedAddsAndDriftProducesDropRecreate(t *testing.T) {
 }
 
 func TestCompareStructuralSequenceMissingDeltaCarriesNoASClause(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 1 maximum = 100 minimum = 1 increment = 1 cycle = false }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 1
+  minimum = 1
+  maximum = 100
+  increment = 1
+  cycle = false
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -812,9 +893,12 @@ sequence "seq_x" { start = 1 maximum = 100 minimum = 1 increment = 1 cycle = fal
 }
 
 func TestCompareStructuralTypeWithLengthOnParameterizedBaseIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "Money" { base = "decimal(18,2)" length = 10 }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "Money" {
+  base = "decimal(18,2)"
+  length = 10
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -828,9 +912,14 @@ type "Money" { base = "decimal(18,2)" length = 10 }
 }
 
 func TestCompareStructuralColumnWithLengthOnParameterizedTypeIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "decimal(18,2)" length = 10 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = "decimal(18,2)"
+    length = 10
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -845,9 +934,14 @@ table "t" { column "c" { type = "decimal(18,2)" length = 10 } }
 func TestCompareStructuralContradictoryColumnIsFlaggedAligned(t *testing.T) {
 	// The live record matches every fact the declaration carries, but the
 	// declaration itself is nonsensical — spec says this produces a delta.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "email" { computed = "lower(name)" identity = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "email" {
+    computed = "lower(name)"
+    identity = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -862,9 +956,16 @@ table "t" { column "email" { computed = "lower(name)" identity = true } }
 }
 
 func TestCompareStructuralSparseAndNotNullIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "notes" { type = "nvarchar" length = 255 sparse = true null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "notes" {
+    type = "nvarchar"
+    length = 255
+    sparse = true
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -877,9 +978,14 @@ table "t" { column "notes" { type = "nvarchar" length = 255 sparse = true null =
 }
 
 func TestCompareStructuralComputedAndNotNullIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "x" { computed = "upper(name)" null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "x" {
+    computed = "upper(name)"
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -892,9 +998,14 @@ table "t" { column "x" { computed = "upper(name)" null = false } }
 }
 
 func TestCompareStructuralMissingColumnWithComputedContradictionIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "x" { computed = "upper(name)" sparse = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "x" {
+    computed = "upper(name)"
+    sparse = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -907,9 +1018,16 @@ table "t" { column "x" { computed = "upper(name)" sparse = true } }
 
 func TestCompareStructuralSparseNullabilityDriftIsCommentOnly(t *testing.T) {
 	// Sparse columns must be nullable — a not-null drift cannot be realized.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "notes" { type = "nvarchar" length = 255 sparse = true null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "notes" {
+    type = "nvarchar"
+    length = 255
+    sparse = true
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -924,9 +1042,14 @@ table "t" { column "notes" { type = "nvarchar" length = 255 sparse = true null =
 
 func TestCompareStructuralComputedNotNullDriftIsCommentOnly(t *testing.T) {
 	// A computed declaration carries no data type — an ALTER COLUMN cannot be emitted.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "normalized_name" { computed = "lower(name)" null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "normalized_name" {
+    computed = "lower(name)"
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -940,9 +1063,12 @@ table "t" { column "normalized_name" { computed = "lower(name)" null = false } }
 }
 
 func TestCompareStructuralMissingTypeCarriesIncompatibleLength(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "Money" { base = "decimal(18,2)" length = 10 }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "Money" {
+  base = "decimal(18,2)"
+  length = 10
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -953,9 +1079,15 @@ type "Money" { base = "decimal(18,2)" length = 10 }
 }
 
 func TestCompareStructuralComputedColumnCarryingTypeIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "x" { type = "decimal" length = 10 computed = "lower(name)" } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "x" {
+    type = "decimal"
+    length = 10
+    computed = "lower(name)"
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -968,9 +1100,13 @@ table "t" { column "x" { type = "decimal" length = 10 computed = "lower(name)" }
 }
 
 func TestCompareStructuralStoredColumnWithoutTypeIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -984,9 +1120,15 @@ table "t" { column "c" { null = false } }
 
 func TestCompareStructuralSequenceSanityRefusal(t *testing.T) {
 	// minimum > maximum — nonsensical even when aligned.
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 10 maximum = 1 minimum = 20 increment = 1 cycle = false }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 10
+  minimum = 20
+  maximum = 1
+  increment = 1
+  cycle = false
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -1003,9 +1145,15 @@ sequence "seq_x" { start = 10 maximum = 1 minimum = 20 increment = 1 cycle = fal
 }
 
 func TestCompareStructuralMissingNonsensicalSequenceEmitsNoSQL(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 10 maximum = 100 minimum = 1 increment = 0 cycle = false }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 10
+  minimum = 1
+  maximum = 100
+  increment = 0
+  cycle = false
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1017,9 +1165,15 @@ sequence "seq_x" { start = 10 maximum = 100 minimum = 1 increment = 0 cycle = fa
 }
 
 func TestCompareStructuralSequenceStartOutsideRangeIsFlagged(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-sequence "seq_x" { start = 200 maximum = 100 minimum = 1 increment = 1 cycle = false }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+sequence "seq_x" {
+  start = 200
+  minimum = 1
+  maximum = 100
+  increment = 1
+  cycle = false
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1028,9 +1182,9 @@ sequence "seq_x" { start = 200 maximum = 100 minimum = 1 increment = 1 cycle = f
 }
 
 func TestCompareStructuralEmptyTableIsRefused(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" {  }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -1043,9 +1197,17 @@ table "t" {  }
 }
 
 func TestCompareStructuralEmptyIndexIsRefused(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "id" { type = "int" } index "ix" { kind = "nonclustered" columns = [] } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "id" {
+    type = "int"
+  }
+  index "ix" {
+    kind = "nonclustered"
+    columns = []
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1060,9 +1222,11 @@ table "t" { column "id" { type = "int" } index "ix" { kind = "nonclustered" colu
 }
 
 func TestCompareStructuralEmptyBaseTypeIsRefused(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "X" { base = "" }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "X" {
+  base = ""
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -1075,9 +1239,13 @@ type "X" { base = "" }
 }
 
 func TestCompareStructuralMissingTableWithNonsensicalColumnIsRefused(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1088,9 +1256,14 @@ table "t" { column "c" { null = false } }
 }
 
 func TestCompareStructuralNonsensicalMissingColumnIsRefused(t *testing.T) {
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "" null = false } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = ""
+    null = false
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -1106,9 +1279,13 @@ table "t" { column "c" { type = "" null = false } }
 func TestCompareStructuralComputedNullabilityDriftIsCommentOnly(t *testing.T) {
 	// null defaults to true — the declaration is coherent, but a computed
 	// column carries no data type to emit, so the delta is comment-only.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "normalized_name" { computed = "lower(name)" } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "normalized_name" {
+    computed = "lower(name)"
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1124,9 +1301,15 @@ table "t" { column "normalized_name" { computed = "lower(name)" } }
 func TestCompareStructuralSparseTypeDriftIsCommentOnly(t *testing.T) {
 	// Sparse parity — sparse must be re-declared SPARSE; an ALTER re-creating
 	// the column would silently downgrade it. Comment-only instead.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "notes" { type = "nvarchar" length = 100 sparse = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "notes" {
+    type = "nvarchar"
+    length = 100
+    sparse = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1267,10 +1450,15 @@ func TestCompareStructuralRefusalIndexWithEmptyKeyColumnDriftPath(t *testing.T) 
 
 func TestCompareStructuralTypeWithUDTBaseAndLengthIsFlagged(t *testing.T) {
 	// A length on a user-defined type base is nonsensical — refused, no CREATE.
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "myudt" { base = "int" }
-type "Money" { base = "myudt" length = 10 }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "myudt" {
+  base = "int"
+}
+type "Money" {
+  base = "myudt"
+  length = 10
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -1293,10 +1481,17 @@ type "Money" { base = "myudt" length = 10 }
 func TestCompareStructuralColumnWithUDTBaseAndLengthIsFlagged(t *testing.T) {
 	// A length on a user-defined type base for a stored column is refused — no
 	// CREATE TABLE is emitted.
-	doc, err := desired.Parse(`default_schema = "dbo"
-type "myudt" { base = "int" }
-table "t" { column "c" { type = "myudt" length = 10 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+type "myudt" {
+  base = "int"
+}
+table "t" {
+  column "c" {
+    type = "myudt"
+    length = 10
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1308,9 +1503,14 @@ table "t" { column "c" { type = "myudt" length = 10 } }
 
 func TestCompareStructuralColumnWithNoParameterBuiltInAndLengthIsFlagged(t *testing.T) {
 	// A length on a no-parameter built-in is nonsensical — refused.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "int" length = 10 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = "int"
+    length = 10
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1323,9 +1523,14 @@ table "t" { column "c" { type = "int" length = 10 } }
 func TestCompareStructuralSingleParameterBuiltInWithLengthIsEmitted(t *testing.T) {
 	// A bare single-parameter built-in carrying a length fact is lifted to the
 	// parameterized form — the emission carries the length.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "nvarchar" length = 50 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = "nvarchar"
+    length = 50
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1335,12 +1540,17 @@ table "t" { column "c" { type = "nvarchar" length = 50 } }
 
 func TestCompareStructuralEmptyKindIndexIsRefused(t *testing.T) {
 	// An index with an empty kind is refused before any emission — no CREATE INDEX.
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 table "t" {
-  column "c" { type = "int" }
-  index "ix" { kind = "" columns = ["c"] }
+  column "c" {
+    type = "int"
+  }
+  index "ix" {
+    kind = ""
+    columns = ["c"]
+  }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1362,9 +1572,14 @@ table "t" {
 func TestCompareStructuralRefusalOptionalPrecisionBuiltInWithLength(t *testing.T) {
 	// An optional precision built-in (time, float, datetime2, datetimeoffset)
 	// cannot be expressed through the length fact — refused, no emission.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "time" length = 7 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = "time"
+    length = 7
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1377,9 +1592,14 @@ table "t" { column "c" { type = "time" length = 7 } }
 func TestCompareStructuralRefusalSchemaQualifiedBuiltInWithLength(t *testing.T) {
 	// A schema-qualified built-in with a length is refused at the comparison
 	// layer — never silently rewritten.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = "dbo.varchar" length = 50 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = "dbo.varchar"
+    length = 50
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1393,9 +1613,14 @@ table "t" { column "c" { type = "dbo.varchar" length = 50 } }
 func TestCompareStructuralRefusalEmptySchemaQualifiedBuiltInWithLength(t *testing.T) {
 	// An empty schema qualifier with a built-in inner name is refused at the
 	// comparison layer — never silently rewritten to varchar(50).
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "c" { type = ".varchar" length = 50 } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "c" {
+    type = ".varchar"
+    length = 50
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareStructural(doc, snap)
@@ -1409,9 +1634,15 @@ table "t" { column "c" { type = ".varchar" length = 50 } }
 func TestCompareStructuralIdentityNullableIsFlagged(t *testing.T) {
 	// An explicit null = true on an identity column contradicts SQL Server —
 	// refused as declared, never silently reinterpreted.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "id" { type = "int" identity = true null = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "id" {
+    type = "int"
+    identity = true
+    null = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1426,9 +1657,14 @@ table "t" { column "id" { type = "int" identity = true null = true } }
 func TestCompareStructuralIdentityColumnAligned(t *testing.T) {
 	// An identity column declared with no explicit null renders not-null by
 	// construction; its live facts (not-null identity) align.
-	doc, err := desired.Parse(`default_schema = "dbo"
-table "t" { column "id" { type = "int" identity = true } }
-`)
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+table "t" {
+  column "id" {
+    type = "int"
+    identity = true
+  }
+}
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",
@@ -1442,13 +1678,22 @@ func TestCompareStructuralIndexConstraintNameCollisionIsRefused(t *testing.T) {
 	// A declared index whose name matches a declared constraint on the same
 	// table collides with the constraint's backing index — refuse at plan
 	// time instead of emitting a guaranteed-failing CREATE INDEX.
-	doc, err := desired.Parse(`default_schema = "dbo"
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
 table "users" {
-  column "id" { type = "int" identity = true }
-  constraint "users_pk" { kind = "primary key" columns = ["id"] }
-  index "users_pk" { kind = "nonclustered" columns = ["id"] }
+  column "id" {
+    type = "int"
+    identity = true
+  }
+  constraint "users_pk" {
+    kind = "primary key"
+    columns = ["id"]
+  }
+  index "users_pk" {
+    kind = "nonclustered"
+    columns = ["id"]
+  }
 }
-`)
+`))
 	require.NoError(t, err)
 	snap := &engine.Snapshot{
 		Target:  "localhost",

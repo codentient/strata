@@ -21,7 +21,7 @@ func validateCmd(dir string, out, err io.Writer) int {
 		return exitCodeFailure
 	}
 
-	doc, parseErr := desired.Parse(string(content))
+	doc, parseErr := desired.Parse(path, content)
 	if parseErr != nil {
 		reportError(err, "validate", "%s", parseErr)
 		return exitCodeFailure

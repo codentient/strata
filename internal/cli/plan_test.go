@@ -57,7 +57,7 @@ func (f *fakeEngine) ExecuteBatch(ctx context.Context, target string, batch stri
 // empty plan.
 const minimalStrataHcl = `default_schema = "dbo"
 
-schema "dbo"
+schema "dbo" {}
 `
 
 func stubEngine(t *testing.T, eng *fakeEngine) {
@@ -217,8 +217,7 @@ func TestPlanRefusesWholePlanOnSynonymBlocker(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"
@@ -261,8 +260,7 @@ func TestPlanDestructiveDeltaFlaggedDestructive(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `default_schema = "dbo"
 
-schema "dbo"
-
+schema "dbo" {}
 table "users" {
   column "id" {
     type = "int"

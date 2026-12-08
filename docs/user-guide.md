@@ -26,11 +26,12 @@ init  →  edit  →  validate  →  plan  →  apply  →  status
 ### `strata init`
 
 Creates `strata.hcl` at the project root — an explicit `default_schema = "dbo"`
-and a declared `schema "dbo"`, with no procedural definitions. The file is
-created atomically (temporary file, then an exclusive-or-fail publication: if
-`strata.hcl` appears between the check and publication, `init` refuses). It
-never overwrites an existing file — a conflicting existing file wins, nothing
-is replaced, and the CLI exits non-zero. It never connects to a database.
+and the native HCL block `schema "dbo" {}`, with no procedural definitions. The
+file is created atomically (temporary file, then an exclusive-or-fail
+publication: if `strata.hcl` appears between the check and publication, `init`
+refuses). It never overwrites an existing file — a conflicting existing file
+wins, nothing is replaced, and the CLI exits non-zero. It never connects to a
+database.
 
 ### Edit
 
@@ -53,6 +54,21 @@ typed XML columns, logins, roles, permissions, certificates, events,
 assemblies, service broker endpoints and queues, XML schema collections and
 catalogs, graph CONNECTION constraints, standalone `CREATE DEFAULT`, and
 standalone history tables, partition functions, and partition schemes.
+
+### Syntax
+
+`strata.hcl` uses native HCL v2 syntax — the only supported syntax. Every
+block takes exactly one quoted name label, and empty schemas still need their
+braces (`schema "dbo" {}`). Attribute values are literals only: quoted
+strings, Boolean literals, decimal integers, tuples of quoted strings — and,
+for stored-procedure, function, DML-trigger, database-scoped DDL-trigger, and
+view bodies, plain heredocs (`<<DELIMITER`, not `<<-DELIMITER`). There is no
+expression evaluation: `${` and `%{` inside strings and labels must be
+escaped (`$${`, `%%{`), and unescaped interpolation or directives are
+rejected. Triple-quoted strings, HCL JSON, file imports, bare block labels,
+duplicate attributes, and wrong-shaped values (including `null`) are rejected
+with the file, line, and column. Decoded strings and SQL bodies keep their
+exact bytes — no Unicode normalization, line-ending conversion, or trimming.
 
 ### `strata validate`
 
@@ -165,6 +181,35 @@ non-zero on drift. An unreadable or malformed history file is reported as
 "unavailable", never as a failure. A stalled live read fails with a named
 error, a non-zero exit, and no stale drift reported.
 
+## Migrating from the legacy declaration format
+
+Files in the pre-native-HCL format — brace-less `schema "dbo"` blocks and
+triple-quoted bodies — are rejected with a located diagnostic. There is no
+fallback parser, no rewrite tool, and the CLI never rewrites `strata.hcl`;
+convert by hand:
+
+1. Back up `strata.hcl`.
+2. Add braces to body-less schemas (`schema "dbo" {}`) and put attributes and
+   blocks on native HCL lines.
+3. Replace triple-quoted bodies with plain heredocs using a delimiter that
+   does not appear alone in the SQL (`<<DELIMITER`, not `<<-DELIMITER`), or use
+   a quoted literal with escapes when the body has no final newline. A heredoc
+   introducer's newline is not payload: add an initial blank payload line if
+   the old literal began with a newline. Preserve the existing payload line
+   endings deliberately.
+4. Audit every old string literal and quoted label for literal `${` and `%{`,
+   including ones already preceded by a dollar or percent sign — they must be
+   escaped even in files that pass native validation without edits. The native
+   spellings: `$${` writes `${`, `%%{` writes `%{`, `$$${` writes `$${`, and
+   `%%%{` writes `%%{`.
+5. Run `strata validate`, then generate and review a fresh plan. The plan
+   binds to the raw `strata.hcl` bytes, so changed bytes need a fresh reviewed
+   plan even for syntax-only edits; restoring the exact reviewed bytes does
+   not itself invalidate an otherwise eligible artifact.
+
+To roll back the file format, restore the backed-up file with the previous
+binary; existing artifact eligibility and history rules are unchanged.
+
 ## Exit codes
 
 - `0` — success (valid file, clean `plan`/`apply`, no drift).
@@ -200,7 +245,9 @@ restore by hand and re-run `strata plan`.
 
 ```sh
 cd my-project
-export STRATA_MSSQL_DSN="sqlserver://user:pass@127.0.0.1:1433/mydb?driver=mssql"
+# The URL path names a named SQL Server instance; the database is the
+# `database` query parameter.
+export STRATA_MSSQL_DSN="sqlserver://user:pass@127.0.0.1:1433?database=mydb"
 
 strata init                     # creates strata.hcl (never overwrites)
 # edit strata.hcl to the desired state
