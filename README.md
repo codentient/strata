@@ -19,7 +19,8 @@ you show and approve it. Not migration-script generation.
 
 ```sh
 go build ./...          # build
-go test ./...           # test (unit suites; integration verified against a live SQL Server)
+go test ./...           # test (unit suites; offline)
+go test -tags=integration ./...  # integration suites (live SQL Server required)
 strata --help           # print the workflow, no database required
 ```
 

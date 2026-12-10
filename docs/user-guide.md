@@ -42,6 +42,14 @@ explicit:
   check, default, unique), user-defined types, sequences, synonyms, views,
   stored procedures, functions, DML triggers, database-scoped DDL triggers —
   plus their declared `temporal` and `partitioning` attributes on tables.
+- Schema-qualified identity: an object's owner schema is part of its
+  identity — `dbo.events` and `audit.events` are two distinct tables.
+  Top-level declarations carry their schema (`schema = "audit"` or
+  `default_schema`); nested columns, indexes, and constraints inherit their
+  parent table's schema; database-scoped DDL triggers carry no schema.
+- Index declarations carry an optional `filter` (a quoted SQL Server
+  predicate for a filtered index) and key directions; sequence declarations
+  carry `data_type`, `start`, `minimum`, `maximum`, `increment`, and `cycle`.
 - Typed sections for structural objects; opaque raw-text bodies for stored
   procedures, functions, triggers, and views — bodies are never interpolated,
   parsed, or type-checked.
@@ -96,6 +104,9 @@ Rejections, each named:
 - Built-in types with an invalid shape or an unknown type name (checked
   against the SQL Server 2022 built-in type set; parameter ranges are reported
   at apply time, not validate time).
+- Integer attributes outside their legal range (a negative size, or sequence
+  bounds that cannot describe the declared type), and empty or malformed index
+  filter literals — each named with its rule.
 
 Opaque body text is excluded from validation: no references are extracted from
 bodies.
@@ -118,7 +129,14 @@ summary.
 The whole plan refuses — no artifact, no publication record, previous artifact
 untouched, every refused object named, exit non-zero — when the plan contains an
 operation that cannot run inside a user transaction (e.g. signed modules,
-incompatible operations). A failed plan (snapshot failure, stall, cancellation,
+incompatible operations). Named refusals also include a live module whose
+definition is not readable (encrypted or hidden from the login), a DDL trigger
+header scoped ON ALL SERVER, a DML trigger header scoped to something other
+than its parent table or view, a sequence change whose type or bounds would
+leave the last issued value outside the new bounds, and an in-place change to
+a routine's captured session settings or explicit signature: the plan cannot
+preserve those facts, so nothing publishes.
+A failed plan (snapshot failure, stall, cancellation,
 unwritable artifact) leaves any pre-existing artifact untouched. A plan whose
 history cannot be read or parsed refuses to publish: the artifact is left
 ineligible for apply — restore the file by hand and re-run `strata plan`.
@@ -134,7 +152,11 @@ apply invocation verifies, immediately before running:
 - Payload hash (the payload embedded in the artifact must match its recorded
   hash).
 - Live-snapshot hash (the live database must still match the snapshot the delta
-  was rendered from).
+  was rendered from). The snapshot carries the definition facts the plan
+  binds — index filter expressions and key directions, sequence allocation
+  state, captured module session settings and signatures, stored bodies, and
+  trigger headers — so a moved filter, issued sequence, or captured setting
+  aborts the apply as well.
 
 Any mismatch aborts with no batch executed and a non-zero exit. A missing or
 malformed artifact (missing file, missing fields, invalid JSON) refuses with
@@ -174,11 +196,14 @@ publication record for `plan`, the outcome record for `apply`).
 
 Compares the live database against the desired-state file and reports what
 differs — objects missing, extra (supported kinds only; engine-derived and
-unsupported objects are never reported as extra), or changed in definition —
-as a readable summary, plus the last recorded apply outcome for this target
-("none recorded" when no apply has been recorded). Exits 0 on no drift,
-non-zero on drift. An unreadable or malformed history file is reported as
-"unavailable", never as a failure. A stalled live read fails with a named
+unsupported objects are never reported as extra), or changed in definition,
+each named by its schema-qualified identity — as a readable summary, plus the
+last recorded apply outcome for this target ("none recorded" when no apply has
+been recorded). Exits 0 on no drift, non-zero on drift. A live fact the
+metadata cannot attest (an encrypted module, a definition hidden from the
+login) is a named blocker with a non-zero exit: status never reports no drift
+from incomplete metadata. An unreadable or malformed history file is reported
+as "unavailable", never as a failure. A stalled live read fails with a named
 error, a non-zero exit, and no stale drift reported.
 
 ## Migrating from the legacy declaration format

@@ -53,6 +53,23 @@ type Rendered struct {
 	Destructive bool
 }
 
+// qualifiedKey is the case-insensitive (schema, name) identity key: the
+// comparison layer matches declared objects against live ones by their
+// declared schema, so a live object in another schema whose name happens to
+// match a declaration is a different object, never its counterpart.
+func qualifiedKey(schema, name string) string {
+	return strings.ToLower(strings.TrimSpace(schema)) + "." + strings.ToLower(strings.TrimSpace(name))
+}
+
+// declaredSchemaOf resolves a declared object's schema the way the parser
+// does: an omitted schema is the file's default schema.
+func declaredSchemaOf(schema, defaultSchema string) string {
+	if s := strings.TrimSpace(schema); s != "" {
+		return s
+	}
+	return strings.TrimSpace(defaultSchema)
+}
+
 // declaredName returns the declared counterpart's name when the live object
 // has one, else the live name — the restore ref is the declared object's
 // identity, not the live record's.
@@ -96,6 +113,24 @@ type liveObject struct {
 
 func (o liveObject) declared() bool {
 	return o.vDecl != nil || o.pDecl != nil || o.fDecl != nil || o.tDecl != nil || o.dDecl != nil
+}
+
+// declaredSchema returns the declared counterpart's resolved schema — the
+// identity the restore re-creates under — falling back to the file's default
+// schema when the object has no declared counterpart.
+func (o liveObject) declaredSchema(defaultSchema string) string {
+	switch {
+	case o.vDecl != nil:
+		return declaredSchemaOf(o.vDecl.Schema, defaultSchema)
+	case o.pDecl != nil:
+		return declaredSchemaOf(o.pDecl.Schema, defaultSchema)
+	case o.fDecl != nil:
+		return declaredSchemaOf(o.fDecl.Schema, defaultSchema)
+	case o.tDecl != nil:
+		return declaredSchemaOf(o.tDecl.Schema, defaultSchema)
+	default:
+		return strings.TrimSpace(defaultSchema)
+	}
 }
 
 // Render composes the comparison layer's deltas into an ordered, renderable
@@ -171,28 +206,35 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 	// Live procedural objects are the dependents. Declared ones restore to
 	// their declared definition; live-only ones are dropped by their own
 	// delta; unchanged declared ones are never primary deltas.
+	defaultSchema := strings.TrimSpace(doc.DefaultSchema)
 	declaredViews := map[string]*desired.View{}
 	for _, v := range doc.Views {
 		if v != nil && strings.TrimSpace(v.Name) != "" {
-			declaredViews[strings.ToLower(strings.TrimSpace(v.Name))] = v
+			declaredViews[qualifiedKey(declaredSchemaOf(v.Schema, defaultSchema), v.Name)] = v
 		}
 	}
 	declaredProcs := map[string]*desired.Procedure{}
 	for _, p := range doc.Procedures {
 		if p != nil && strings.TrimSpace(p.Name) != "" {
-			declaredProcs[strings.ToLower(strings.TrimSpace(p.Name))] = p
+			declaredProcs[qualifiedKey(declaredSchemaOf(p.Schema, defaultSchema), p.Name)] = p
 		}
 	}
 	declaredFuncs := map[string]*desired.Function{}
 	for _, f := range doc.Functions {
 		if f != nil && strings.TrimSpace(f.Name) != "" {
-			declaredFuncs[strings.ToLower(strings.TrimSpace(f.Name))] = f
+			declaredFuncs[qualifiedKey(declaredSchemaOf(f.Schema, defaultSchema), f.Name)] = f
 		}
 	}
+	// DML triggers match their live counterpart under the qualified
+	// (schema, name) identity; the by-name index exists only for the
+	// cross-kind rule — a live DDL trigger matching a declared DML trigger
+	// by name, which carries no schema of its own.
 	declaredTriggers := map[string]*desired.Trigger{}
+	declaredTriggersByName := map[string]*desired.Trigger{}
 	for _, t := range doc.Triggers {
 		if t != nil && strings.TrimSpace(t.Name) != "" {
-			declaredTriggers[strings.ToLower(strings.TrimSpace(t.Name))] = t
+			declaredTriggers[qualifiedKey(declaredSchemaOf(t.Schema, defaultSchema), t.Name)] = t
+			declaredTriggersByName[strings.ToLower(strings.TrimSpace(t.Name))] = t
 		}
 	}
 	declaredDDLTriggers := map[string]*desired.Trigger{}
@@ -202,27 +244,17 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 		}
 	}
 
-	findDriftDelta := func(kind, name string) int {
+	findDriftDelta := func(kind, schema, name string) int {
 		for i, d := range deltas {
 			if d.Object.Kind != kind {
 				continue
 			}
-			if strings.EqualFold(strings.TrimSpace(d.Object.Name), strings.TrimSpace(name)) {
+			if strings.EqualFold(strings.TrimSpace(d.Object.Schema), strings.TrimSpace(schema)) &&
+				strings.EqualFold(strings.TrimSpace(d.Object.Name), strings.TrimSpace(name)) {
 				return i
 			}
 		}
 		return -1
-	}
-
-	// Declared counterparts are matched exactly like the comparison layer
-	// matches them: (default schema, name) for views/routines, and kind with
-	// the schema check only for DML triggers (DDL triggers are database or
-	// server scoped and schema-free). A live object in another schema whose
-	// name happens to match a declaration is a different object, never the
-	// declared counterpart.
-	defaultSchema := strings.TrimSpace(doc.DefaultSchema)
-	inDefaultSchema := func(schema string) bool {
-		return strings.EqualFold(strings.TrimSpace(schema), defaultSchema)
 	}
 
 	var live []liveObject
@@ -236,13 +268,11 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				defaultSchema: defaultSchema,
 				driftIdx:      -1,
 			}
-			if inDefaultSchema(v.Schema) {
-				obj.vDecl = declaredViews[strings.ToLower(strings.TrimSpace(v.Name))]
-			}
+			obj.vDecl = declaredViews[qualifiedKey(v.Schema, v.Name)]
 			if obj.vDecl != nil {
 				// The delta carries the declared name and kind — even on a kind
 				// drift — so match on the declared counterpart.
-				obj.driftIdx = findDriftDelta("view", obj.vDecl.Name)
+				obj.driftIdx = findDriftDelta("view", declaredSchemaOf(obj.vDecl.Schema, defaultSchema), obj.vDecl.Name)
 			}
 			live = append(live, obj)
 		}
@@ -257,26 +287,27 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				defaultSchema: defaultSchema,
 				driftIdx:      -1,
 			}
-			if inDefaultSchema(r.Schema) {
-				nameKey := strings.ToLower(strings.TrimSpace(r.Name))
-				obj.pDecl = declaredProcs[nameKey]
-				obj.fDecl = declaredFuncs[nameKey]
-			}
+			qk := qualifiedKey(r.Schema, r.Name)
+			obj.pDecl = declaredProcs[qk]
+			obj.fDecl = declaredFuncs[qk]
 			if obj.pDecl != nil || obj.fDecl != nil {
 				// The declared kind drives the graph and the step's ObjectRef;
 				// the live kind still drives the DROP — a kind drift restores
 				// the declared function from a live procedure.
 				declaredName := r.Name
+				declaredSchema := declaredSchemaOf(r.Schema, defaultSchema)
 				declaredKind := liveKind
 				if obj.pDecl != nil {
 					declaredName = obj.pDecl.Name
+					declaredSchema = declaredSchemaOf(obj.pDecl.Schema, defaultSchema)
 					declaredKind = "procedure"
 				} else {
 					declaredName = obj.fDecl.Name
+					declaredSchema = declaredSchemaOf(obj.fDecl.Schema, defaultSchema)
 					declaredKind = "function"
 				}
 				obj.kind = declaredKind
-				obj.driftIdx = findDriftDelta(declaredKind, declaredName)
+				obj.driftIdx = findDriftDelta(declaredKind, declaredSchema, declaredName)
 			}
 			live = append(live, obj)
 		}
@@ -295,26 +326,22 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				obj.kind = "ddl_trigger"
 				obj.liveKind = "ddl_trigger"
 			}
-			// Kind drift and schema drift are handled exactly like the
-			// comparison layer: a live DML trigger matches a declared DML trigger
-			// only in the default schema, but matches a declared DDL trigger
-			// by name; a live DDL trigger matches a declared DDL trigger by name
-			// (schema-free) and a declared DML trigger by name.
+			// Kind drift and schema identity are handled exactly like the
+			// comparison layer: a live DML trigger matches a declared DML
+			// trigger under the qualified (schema, name) identity; DDL
+			// triggers are schema-free and match by name, across kinds.
 			if liveKind == "ddl" {
 				// A live DDL trigger — DDL triggers are schema-free — match
-				// both declaration maps by name.
+				// both declaration maps: the DML map by name (the
+				// cross-kind rule), the DDL map by name alone.
 				obj.dDecl = declaredDDLTriggers[nameKey]
-				obj.tDecl = declaredTriggers[nameKey]
-			} else if inDefaultSchema(t.Schema) {
-				// A live DML trigger — the declared DML counterpart matches in
-				// the default schema; a declared DDL counterpart matches by name
-				// (the comparison layer's kind-drift rule).
-				obj.tDecl = declaredTriggers[nameKey]
-				obj.dDecl = declaredDDLTriggers[nameKey]
+				obj.tDecl = declaredTriggersByName[nameKey]
 			} else {
-				// A live DML trigger in another schema — matched by name for
-				// the declared DDL counterpart (the comparison layer's
-				// kind-drift rule), otherwise live-only.
+				// A live DML trigger — the declared DML counterpart matches
+				// under the qualified (schema, name) identity; a declared DDL
+				// counterpart matches by name (the comparison layer's
+				// kind-drift rule).
+				obj.tDecl = declaredTriggers[qualifiedKey(t.Schema, t.Name)]
 				obj.dDecl = declaredDDLTriggers[nameKey]
 			}
 			if obj.tDecl != nil || obj.dDecl != nil {
@@ -323,14 +350,17 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				// ref kind is the declared counterpart's kind; a double
 				// declaration of the same name is refused below.
 				declaredName := t.Name
+				declaredSchema := ""
 				if obj.tDecl != nil {
 					declaredName = obj.tDecl.Name
+					declaredSchema = declaredSchemaOf(obj.tDecl.Schema, defaultSchema)
 					obj.kind = "trigger"
 				} else {
 					declaredName = obj.dDecl.Name
+					declaredSchema = ""
 					obj.kind = "ddl_trigger"
 				}
-				obj.driftIdx = findDriftDelta(obj.kind, declaredName)
+				obj.driftIdx = findDriftDelta(obj.kind, declaredSchema, declaredName)
 			}
 			live = append(live, obj)
 		}
@@ -343,6 +373,14 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 		if obj.tDecl != nil && obj.dDecl != nil {
 			return nil, &RefusalError{Reason: fmt.Sprintf("live trigger %q is declared as both a DML and a DDL trigger — not renderable", obj.name)}
 		}
+	}
+
+	// Trigger headers must realize the planned operation: a body whose
+	// CREATE/ALTER header disagrees with the declared name, parent, or
+	// scope, with the live catalog parent, or with the verb the plan needs
+	// refuses before any artifact or publication record is written.
+	if reason := sqlserver.AttestTriggers(doc, snap, deltas, teardownTrigger); reason != "" {
+		return nil, &RefusalError{Reason: reason}
 	}
 
 	// A dependent teardown that would tear down a signed module loses its
@@ -372,7 +410,7 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 			// object actually restored. The graph keys off the ref kind, so a
 			// kind-drift restore of a function orders as a function.
 			liveRef := sqlserver.ObjectRef{Schema: obj.schema, Name: obj.name, Kind: obj.liveKind}
-			declaredRef := sqlserver.ObjectRef{Schema: defaultSchema, Name: declaredName(obj), Kind: obj.kind}
+			declaredRef := sqlserver.ObjectRef{Schema: obj.declaredSchema(defaultSchema), Name: declaredName(obj), Kind: obj.kind}
 			if obj.kind == "ddl_trigger" {
 				// DDL triggers are schema-free in SQL Server — never carry a schema.
 				declaredRef.Schema = ""
@@ -400,10 +438,18 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				Reason: fmt.Sprintf("dependency teardown: %s %s", obj.liveKind, fmtObjectRef(liveRef)),
 				Phase:  PhaseTeardown,
 			})
+			restoreBatch, restoreRefusal := restoreSQL(obj, snap)
+			if restoreRefusal != "" {
+				// A refusal is a refusal before publication: the plan may
+				// not drop a dependent and restore it under settings or a
+				// definition it cannot preserve — the whole plan refuses.
+				return nil, &RefusalError{Reason: fmt.Sprintf("dependency restore: %s %s — not restored: %s", obj.kind, fmtObjectRef(declaredRef), restoreRefusal)}
+			}
+			restoreOutcome := fmt.Sprintf("restored to its declared definition%s%s", indexRemovalNote(obj)+settingsPreservationNote(obj), "")
 			restoreSteps = append(restoreSteps, Step{
 				Object: declaredRef,
-				SQL:    restoreSQL(obj),
-				Reason: fmt.Sprintf("dependency restore: %s %s — restored to its declared definition%s", obj.kind, fmtObjectRef(declaredRef), indexRemovalNote(obj)+settingsPreservationNote(obj)),
+				SQL:    restoreBatch,
+				Reason: fmt.Sprintf("dependency restore: %s %s — %s", obj.kind, fmtObjectRef(declaredRef), restoreOutcome),
 				Phase:  PhaseRestore,
 			})
 		}
@@ -775,21 +821,23 @@ func teardownSQL(kind, schema, name string) string {
 // its declared definition. The restore uses the declared definition — the
 // file is the source of truth — and the point-in-time settings captured
 // from the live object before teardown (never the default).
-func restoreSQL(obj liveObject) string {
+func restoreSQL(obj liveObject, snap *engine.Snapshot) (string, string) {
 	// The restored object is the declared object — the ref and the SQL
 	// identity carry the declared schema and name, not the live record's.
-	// DDL triggers are schema-free; every other declared object lives in the
-	// default schema.
-	refSchema := strings.TrimSpace(obj.schema)
+	// DDL triggers are schema-free; every other declared object re-creates
+	// under its declared counterpart's resolved schema.
+	refSchema := obj.declaredSchema(obj.defaultSchema)
 	if obj.kind == "ddl_trigger" {
 		refSchema = ""
-	} else {
-		refSchema = strings.TrimSpace(obj.defaultSchema)
 	}
 	ref := sqlserver.ObjectRef{Schema: refSchema, Name: declaredName(obj), Kind: obj.kind}
 	switch obj.kind {
 	case "view":
-		return sqlserver.ViewRecreateSQL(ref, obj.vDecl)
+		batch := sqlserver.ViewRecreateSQL(ref, obj.vDecl, snap)
+		if refusal := refusalFromComment(batch); refusal != "" {
+			return batch, refusal
+		}
+		return batch, ""
 	case "procedure", "function":
 		body := ""
 		if obj.pDecl != nil {
@@ -797,7 +845,8 @@ func restoreSQL(obj liveObject) string {
 		} else if obj.fDecl != nil {
 			body = obj.fDecl.Body
 		}
-		return sqlserver.RestoreRoutineSQL(body, obj.settings)
+		sql, refusal := sqlserver.RestoreRoutineSQL(body, obj.settings)
+		return sql, refusal
 	default: // trigger, ddl_trigger
 		body := ""
 		if obj.tDecl != nil {
@@ -805,8 +854,19 @@ func restoreSQL(obj liveObject) string {
 		} else if obj.dDecl != nil {
 			body = obj.dDecl.Body
 		}
-		return sqlserver.RestoreTriggerSQL(body)
+		return sqlserver.RestoreTriggerSQL(body), ""
 	}
+}
+
+// refusalFromComment extracts the refusal reason from a not-realized
+// comment batch, so a refused restore surfaces in the step reason
+// instead of silently dropping the object.
+func refusalFromComment(batch string) string {
+	const openMark, closeMark = "/* not realized: ", " */"
+	if !strings.HasPrefix(batch, openMark) || !strings.HasSuffix(batch, closeMark) {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(batch, openMark), closeMark)
 }
 
 func refString(schema, name string) string {

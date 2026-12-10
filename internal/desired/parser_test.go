@@ -134,6 +134,9 @@ synonym "Employees" {
 // the representative declaration in mixedFile. It must stay unchanged
 // through any format cutover: every field is asserted by hand, so a parser
 // regression shows up as a failure here rather than as a conformance gap.
+// Owner resolution is part of that contract: every root object without an
+// explicit `schema` resolves to the document default, and the
+// database-scoped DDL trigger carries no owner.
 func expectedMixedDocument() *Document {
 	return &Document{
 		DefaultSchema: "dbo",
@@ -142,6 +145,7 @@ func expectedMixedDocument() *Document {
 		},
 		Tables: []*Table{
 			{
+				Schema:       "dbo",
 				Name:         "users",
 				Temporal:     true,
 				Partitioning: "range",
@@ -182,8 +186,9 @@ func expectedMixedDocument() *Document {
 		},
 		Views: []*View{
 			{
-				Name: "active_users",
-				Body: "\nSELECT id, name FROM dbo.users WHERE status = 'active' AND x = '{{name}}' AND y = '${name}'\n",
+				Schema: "dbo",
+				Name:   "active_users",
+				Body:   "\nSELECT id, name FROM dbo.users WHERE status = 'active' AND x = '{{name}}' AND y = '${name}'\n",
 				Indexes: []*Index{
 					{
 						Name:    "ix_active_users_id",
@@ -195,20 +200,23 @@ func expectedMixedDocument() *Document {
 		},
 		Procedures: []*Procedure{
 			{
-				Name: "CreateUser",
-				Body: "\nCREATE PROCEDURE dbo.CreateUser\n@name nvarchar(50)\nAS\nBEGIN\n  INSERT INTO dbo.users (name) VALUES (@name)\nEND\n",
+				Schema: "dbo",
+				Name:   "CreateUser",
+				Body:   "\nCREATE PROCEDURE dbo.CreateUser\n@name nvarchar(50)\nAS\nBEGIN\n  INSERT INTO dbo.users (name) VALUES (@name)\nEND\n",
 			},
 		},
 		Functions: []*Function{
 			{
-				Name: "GetUserCount",
-				Body: "\nCREATE FUNCTION dbo.GetUserCount()\nRETURNS int\nAS\nBEGIN\n  DECLARE @c int = (SELECT COUNT(*) FROM dbo.users)\n  RETURN @c\nEND\n",
+				Schema: "dbo",
+				Name:   "GetUserCount",
+				Body:   "\nCREATE FUNCTION dbo.GetUserCount()\nRETURNS int\nAS\nBEGIN\n  DECLARE @c int = (SELECT COUNT(*) FROM dbo.users)\n  RETURN @c\nEND\n",
 			},
 		},
 		Triggers: []*Trigger{
 			{
-				Name: "trg_users_insert",
-				Body: "\nCREATE TRIGGER dbo.trg_users_insert ON dbo.users AFTER INSERT\nAS\nBEGIN\n  -- body with template-looking sequences: {% if %}, {{name}}, ${age}, <!-- {{x}} -->\n  SELECT 1\nEND\n",
+				Schema: "dbo",
+				Name:   "trg_users_insert",
+				Body:   "\nCREATE TRIGGER dbo.trg_users_insert ON dbo.users AFTER INSERT\nAS\nBEGIN\n  -- body with template-looking sequences: {% if %}, {{name}}, ${age}, <!-- {{x}} -->\n  SELECT 1\nEND\n",
 			},
 		},
 		DDLTriggers: []*Trigger{
@@ -218,20 +226,21 @@ func expectedMixedDocument() *Document {
 			},
 		},
 		Types: []*Type{
-			{Name: "Email", Base: "nvarchar", Length: 255},
+			{Schema: "dbo", Name: "Email", Base: "nvarchar", Length: 255},
 		},
 		Sequences: []*Sequence{
 			{
+				Schema:    "dbo",
 				Name:      "seq_users",
 				Start:     1,
 				Minimum:   1,
 				Maximum:   100000,
-				Increment: 1,
+				Increment: new(1),
 				Cycle:     true,
 			},
 		},
 		Synonyms: []*Synonym{
-			{Name: "Employees", Target: "dbo.users"},
+			{Schema: "dbo", Name: "Employees", Target: "dbo.users"},
 		},
 	}
 }
@@ -328,7 +337,8 @@ func TestParseMixedFile(t *testing.T) {
 	assert.Equal(t, 1, doc.Sequences[0].Start)
 	assert.Equal(t, 1, doc.Sequences[0].Minimum)
 	assert.Equal(t, 100000, doc.Sequences[0].Maximum)
-	assert.Equal(t, 1, doc.Sequences[0].Increment)
+	require.NotNil(t, doc.Sequences[0].Increment)
+	assert.Equal(t, 1, *doc.Sequences[0].Increment)
 	assert.True(t, doc.Sequences[0].Cycle)
 
 	require.Len(t, doc.Synonyms, 1)
@@ -1068,7 +1078,8 @@ func TestDecodeLiteralRejectsTemplates(t *testing.T) {
 
 // TestDecodeIntBounds pins the declaration integer range: the platform
 // maximum is accepted, one more fails before engine-specific declaration
-// checks, and non-decimal or negative forms are rejected.
+// checks, fractional forms are rejected, and only the signed integer
+// attributes (identity and sequence integers) accept a negative.
 func TestDecodeIntBounds(t *testing.T) {
 	maxInt, overInt := "9223372036854775807", "9223372036854775808"
 	if strconv.IntSize == 32 {
@@ -1098,12 +1109,22 @@ func TestDecodeIntBounds(t *testing.T) {
 		assert.Contains(t, err.Error(), "line")
 	})
 
-	t.Run("negative and fractional literals are rejected", func(t *testing.T) {
-		for _, bad := range []string{"-1", "1.5"} {
-			_, err := Parse("strata.hcl", []byte(seq(bad)))
-			require.Error(t, err, "expected %s to be rejected", bad)
-			assert.Contains(t, err.Error(), "non-negative decimal integer")
-		}
+	t.Run("fractional literals are rejected", func(t *testing.T) {
+		_, err := Parse("strata.hcl", []byte(seq("1.5")))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "decimal integer")
+	})
+
+	t.Run("negative length remains rejected", func(t *testing.T) {
+		_, err := Parse("strata.hcl", []byte("default_schema = \"dbo\"\ntable \"t\" {\n  column \"c\" {\n    type = \"varchar(50)\"\n    length = -1\n  }\n}\n"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "non-negative decimal integer")
+	})
+
+	t.Run("negative sequence start is accepted", func(t *testing.T) {
+		doc, err := Parse("strata.hcl", []byte(seq("-1")))
+		require.NoError(t, err)
+		assert.Equal(t, -1, doc.Sequences[0].Start)
 	})
 }
 
@@ -1186,14 +1207,14 @@ func TestParserShapeRejections(t *testing.T) {
 		{"unknown procedure attribute", "default_schema = \"dbo\"\nprocedure \"p\" {\n  body = <<BODY_END\n\nSELECT 1\nBODY_END\n  bogus = 1\n}\n", "unknown procedure attribute"},
 		{"unknown type nested block", "default_schema = \"dbo\"\ntype \"Email\" {\n  base = \"nvarchar\"\n  column \"c\" {}\n}\n", "unknown type nested block"},
 		{"bare sequence label", "default_schema = \"dbo\"\nsequence s {\n  start = 1\n}\n", "unquoted label"},
-		{"wrong-shaped sequence minimum", "default_schema = \"dbo\"\nsequence \"s\" {\n  minimum = \"x\"\n}\n", "must be a non-negative decimal integer"},
-		{"wrong-shaped sequence increment", "default_schema = \"dbo\"\nsequence \"s\" {\n  increment = 1.5\n}\n", "non-negative decimal integer"},
+		{"wrong-shaped sequence minimum", "default_schema = \"dbo\"\nsequence \"s\" {\n  minimum = \"x\"\n}\n", "must be a decimal integer"},
+		{"wrong-shaped sequence increment", "default_schema = \"dbo\"\nsequence \"s\" {\n  increment = 1.5\n}\n", "decimal integer"},
 		{"bare synonym label", "default_schema = \"dbo\"\nsynonym Emp {\n  target = \"dbo.users\"\n}\n", "unquoted label"},
 		{"interpolation inside tuple element", "default_schema = \"dbo\"\ntable \"t\" {\n  constraint \"pk\" {\n    kind = \"primary key\"\n    columns = [\"a\", \"x${y}z\"]\n  }\n}\n", "interpolation or directive"},
 		{"heredoc for non-body attribute", "default_schema = \"dbo\"\ntable \"t\" {\n  column \"c\" {\n    type = <<E\n\nint\nE\n  }\n}\n", "only allowed for procedural bodies"},
 		{"heredoc in tuple element", "default_schema = \"dbo\"\ntable \"t\" {\n  constraint \"pk\" {\n    kind = \"primary key\"\n    columns = [\n      <<E\na\nE\n    ]\n  }\n}\n", "only allowed for procedural bodies"},
 		{"null for boolean attribute", "default_schema = \"dbo\"\ntable \"t\" {\n  column \"c\" {\n    type = \"int\"\n  }\n  temporal = null\n}\n", "must be a boolean"},
-		{"null for integer attribute", "default_schema = \"dbo\"\nsequence \"s\" {\n  start = null\n}\n", "must be a non-negative decimal integer"},
+		{"null for integer attribute", "default_schema = \"dbo\"\nsequence \"s\" {\n  start = null\n}\n", "must be a decimal integer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

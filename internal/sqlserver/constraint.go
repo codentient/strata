@@ -12,11 +12,12 @@
 //     SQL Server cannot carry a disabled/untrusted state for a primary
 //     key, unique, or default constraint — an aligned-but-disabled record
 //     for such a kind is refused honestly, never emitted as an ALTER.
-//   - The comparison is honest about what it cannot express: the v0.1
-//     declaration carries no delete/update actions for foreign keys, so
-//     live actions cannot drift in the declared contract — they are never
-//     invented or flagged (same rule as the structural layer's facts the
-//     declaration cannot carry).
+//   - Foreign-key referential actions: declared on_delete / on_update are
+//     compared against the live actions, and an omitted action matches any
+//     live value. A rebuild carries the declared actions; where the
+//     declaration omits one, the attested live action is preserved so a
+//     rebuild never silently resets referential behavior — and a live action
+//     that is not attested in a preservable form refuses the plan.
 //   - A nonsensical declaration (missing required facts, unparseable target,
 //     column/target-column count mismatch) produces a refusal-carrying
 //     delta — reason and comment-only SQL, no emitted SQL.
@@ -53,7 +54,6 @@ func CompareConstraints(doc *desired.Document, snap *engine.Snapshot) []Delta {
 		reason := "default_schema is required"
 		return []Delta{{Object: ObjectRef{Kind: "document"}, Op: OpAlter, Reason: reason, SQL: "/* not realized: " + commentSafe(reason) + " */"}}
 	}
-	schema := doc.DefaultSchema
 	out := []Delta{}
 
 	for _, t := range doc.Tables {
@@ -64,7 +64,7 @@ func CompareConstraints(doc *desired.Document, snap *engine.Snapshot) []Delta {
 			if c == nil {
 				continue
 			}
-			if d, ok := compareConstraint(schema, t, c, snap); ok {
+			if d, ok := compareConstraint(t, c, snap); ok {
 				out = append(out, d)
 			}
 		}
@@ -106,6 +106,64 @@ func normalizeKind(kind string) string {
 	return strings.ToLower(kind)
 }
 
+// foldAction normalizes a referential action to one comparable key: the
+// declared snake_case form ("set_null") and SQL Server's catalog desc form
+// ("SET NULL") fold to the same key, so case and spacing never fake drift.
+func foldAction(s string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), " ", "_"))
+}
+
+// actionKeyword renders a supported referential action as SQL Server grammar.
+// The second result is false outside the supported domain — the caller
+// refuses instead of emitting a guess.
+func actionKeyword(s string) (string, bool) {
+	switch foldAction(s) {
+	case "no_action":
+		return "NO ACTION", true
+	case "cascade":
+		return "CASCADE", true
+	case "set_null":
+		return "SET NULL", true
+	case "set_default":
+		return "SET DEFAULT", true
+	}
+	return "", false
+}
+
+// preservedConstraintDefinition renders the definition for a rebuild: declared
+// referential actions win; an omitted action carries the attested live action.
+// An omitted action whose live value is unattested or unsupported refuses —
+// the rebuild would otherwise silently invent SQL Server's NO ACTION default.
+func preservedConstraintDefinition(c *desired.Constraint, live *engine.ConstraintRecord) (string, string) {
+	if normalizeKind(c.Kind) != "foreign key" {
+		return constraintDefinition(c), ""
+	}
+	preserved := *c
+	for _, act := range []struct {
+		clause   string
+		declared *string
+		live     string
+	}{
+		{"delete", c.OnDelete, live.DeleteAction},
+		{"update", c.OnUpdate, live.UpdateAction},
+	} {
+		if act.declared != nil {
+			continue
+		}
+		kw, ok := actionKeyword(act.live)
+		if !ok {
+			return "", "live " + act.clause + " action \"" + act.live + "\" is not attested in a preservable form"
+		}
+		value := kw
+		if act.clause == "delete" {
+			preserved.OnDelete = &value
+		} else {
+			preserved.OnUpdate = &value
+		}
+	}
+	return constraintDefinition(&preserved), ""
+}
+
 func fmtConstraintRef(schema, table, name string) ObjectRef {
 	return ObjectRef{Schema: schema, Name: table + "." + name, Kind: "constraint"}
 }
@@ -133,7 +191,23 @@ func constraintDefinition(c *desired.Constraint) string {
 		return "DEFAULT (" + c.Expression + ") FOR " + quoteIdent(c.Columns[0])
 	case "foreign key":
 		targetSchema, targetTable := splitTarget(c.Target)
-		return "FOREIGN KEY (" + constraintColumnList(c.Columns) + ") REFERENCES " + quoteIdent(targetSchema) + "." + quoteIdent(targetTable) + " (" + constraintColumnList(c.TargetColumns) + ")"
+		def := "FOREIGN KEY (" + constraintColumnList(c.Columns) + ") REFERENCES " + quoteIdent(targetSchema) + "." + quoteIdent(targetTable) + " (" + constraintColumnList(c.TargetColumns) + ")"
+		for _, act := range []struct {
+			clause string
+			value  *string
+		}{{"DELETE", c.OnDelete}, {"UPDATE", c.OnUpdate}} {
+			if act.value == nil {
+				continue
+			}
+			kw, ok := actionKeyword(*act.value)
+			if !ok {
+				// Unreachable — constraintProblems refuses unknown actions
+				// first — emitted honestly rather than silently dropped.
+				return "/* not realized: referential action " + commentSafe(*act.value) + " is not supported */"
+			}
+			def += " ON " + act.clause + " " + kw
+		}
+		return def
 	}
 	// Unreachable — constraintProblems refuses unknown kinds before this
 	// is reached — honestly emitted rather than silently blank.
@@ -154,8 +228,8 @@ func splitTarget(target string) (string, string) {
 
 // --- comparison --------------------------------------------------------------
 
-func compareConstraint(defaultSchema string, table *desired.Table, declared *desired.Constraint, snap *engine.Snapshot) (Delta, bool) {
-	ref := fmtConstraintRef(defaultSchema, table.Name, declared.Name)
+func compareConstraint(table *desired.Table, declared *desired.Constraint, snap *engine.Snapshot) (Delta, bool) {
+	ref := fmtConstraintRef(table.Schema, table.Name, declared.Name)
 	kind := normalizeKind(declared.Kind)
 
 	// An empty table name is refused before any live lookup — the delta
@@ -171,7 +245,7 @@ func compareConstraint(defaultSchema string, table *desired.Table, declared *des
 		return Delta{Object: ref, Op: OpAlter, Reason: reason, SQL: "/* not realized: " + commentSafe(reason) + " */"}, true
 	}
 
-	live := findConstraint(snap, defaultSchema, table.Name, declared.Name)
+	live := findConstraint(snap, table.Schema, table.Name, declared.Name)
 
 	// Missing live — the table exists nowhere (or the constraint is missing);
 	// the planner orders the table creation before this ADD.
@@ -181,7 +255,7 @@ func compareConstraint(defaultSchema string, table *desired.Table, declared *des
 			Object: ref,
 			Op:     OpCreate,
 			Reason: reason,
-			SQL:    "ALTER TABLE " + quoteIdent(defaultSchema) + "." + quoteIdent(table.Name) + " ADD CONSTRAINT " + quoteIdent(declared.Name) + " " + constraintDefinition(declared),
+			SQL:    "ALTER TABLE " + quoteIdent(table.Schema) + "." + quoteIdent(table.Name) + " ADD CONSTRAINT " + quoteIdent(declared.Name) + " " + constraintDefinition(declared),
 		}, true
 	}
 
@@ -209,6 +283,12 @@ func compareConstraint(defaultSchema string, table *desired.Table, declared *des
 		if !liveTargetMatches {
 			drifts = append(drifts, "referenced table drifted: declared ["+targetSchema+"].["+targetTable+"] vs live ["+live.ReferencedSchema+"].["+live.ReferencedTable+"]")
 		}
+		if declared.OnDelete != nil && foldAction(*declared.OnDelete) != foldAction(live.DeleteAction) {
+			drifts = append(drifts, "delete action drifted: declared "+foldAction(*declared.OnDelete)+" vs live "+foldAction(live.DeleteAction))
+		}
+		if declared.OnUpdate != nil && foldAction(*declared.OnUpdate) != foldAction(live.UpdateAction) {
+			drifts = append(drifts, "update action drifted: declared "+foldAction(*declared.OnUpdate)+" vs live "+foldAction(live.UpdateAction))
+		}
 	}
 
 	// Drift — drop and re-create with the declared definition. This wins
@@ -216,8 +296,13 @@ func compareConstraint(defaultSchema string, table *desired.Table, declared *des
 	// would pretend a fix that does not happen.
 	if len(drifts) > 0 {
 		reason := "constraint \"" + declared.Name + "\" drifted: " + strings.Join(drifts, "; ")
-		sql := "ALTER TABLE " + quoteIdent(defaultSchema) + "." + quoteIdent(table.Name) + " DROP CONSTRAINT " + quoteIdent(declared.Name) + ";\n" +
-			"ALTER TABLE " + quoteIdent(defaultSchema) + "." + quoteIdent(table.Name) + " ADD CONSTRAINT " + quoteIdent(declared.Name) + " " + constraintDefinition(declared)
+		rebuildDef, rebuildRefusal := preservedConstraintDefinition(declared, live)
+		if rebuildRefusal != "" {
+			rebuildRefusal = reason + "; " + rebuildRefusal
+			return Delta{Object: ref, Op: OpAlter, Reason: rebuildRefusal, SQL: "/* not realized: " + commentSafe(rebuildRefusal) + " */"}, true
+		}
+		sql := "ALTER TABLE " + quoteIdent(table.Schema) + "." + quoteIdent(table.Name) + " DROP CONSTRAINT " + quoteIdent(declared.Name) + ";\n" +
+			"ALTER TABLE " + quoteIdent(table.Schema) + "." + quoteIdent(table.Name) + " ADD CONSTRAINT " + quoteIdent(declared.Name) + " " + rebuildDef
 		return Delta{Object: ref, Op: OpDropRecreate, Reason: reason, SQL: sql}, true
 	}
 
@@ -235,7 +320,7 @@ func compareConstraint(defaultSchema string, table *desired.Table, declared *des
 			Object: ref,
 			Op:     OpAlter,
 			Reason: reason,
-			SQL:    "ALTER TABLE " + quoteIdent(defaultSchema) + "." + quoteIdent(table.Name) + " WITH CHECK CHECK CONSTRAINT " + quoteIdent(declared.Name),
+			SQL:    "ALTER TABLE " + quoteIdent(table.Schema) + "." + quoteIdent(table.Name) + " WITH CHECK CHECK CONSTRAINT " + quoteIdent(declared.Name),
 		}, true
 	}
 
@@ -284,6 +369,16 @@ func constraintProblems(c *desired.Constraint) []string {
 		}
 		if len(c.Columns) > 0 && len(c.TargetColumns) > 0 && len(c.Columns) != len(c.TargetColumns) {
 			bad = append(bad, "column/target_column count mismatch (declared "+strconv.Itoa(len(c.Columns))+" vs referenced "+strconv.Itoa(len(c.TargetColumns))+")")
+		}
+		if c.OnDelete != nil {
+			if _, ok := actionKeyword(*c.OnDelete); !ok {
+				bad = append(bad, "unknown on_delete action \""+*c.OnDelete+"\"")
+			}
+		}
+		if c.OnUpdate != nil {
+			if _, ok := actionKeyword(*c.OnUpdate); !ok {
+				bad = append(bad, "unknown on_update action \""+*c.OnUpdate+"\"")
+			}
 		}
 	}
 	return bad

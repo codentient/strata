@@ -53,13 +53,11 @@ func TestIndexedViewBodyDriftRecreatesIndexesInSameBatch(t *testing.T) {
 	require.Len(t, deltas, 1)
 	d := deltas[0]
 	assert.Equal(t, OpAlter, d.Op)
-	// Session settings emitted — the full indexed-view set.
-	assert.Contains(t, d.SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, d.SQL, "SET ANSI_NULLS ON")
-	assert.Contains(t, d.SQL, "SET ANSI_PADDING ON")
-	assert.Contains(t, d.SQL, "SET ANSI_WARNINGS ON")
-	assert.Contains(t, d.SQL, "SET CONCAT_NULL_YIELDS_NULL ON")
-	assert.Contains(t, d.SQL, "SET NUMERIC_ROUNDABORT OFF")
+	// The session settings are not part of the batch: the engine applies
+	// them per batch as prerequisites, so the view statement stays first.
+	assert.NotContains(t, d.SQL, "SET QUOTED_IDENTIFIER")
+	assert.NotContains(t, d.SQL, "SET ANSI_NULLS")
+	assert.NotContains(t, d.SQL, "NUMERIC_ROUNDABORT")
 	// The view re-created, then the indexes — unique clustered first.
 	assert.Contains(t, d.SQL, "ALTER VIEW [dbo].[active_users] WITH SCHEMABINDING AS")
 	clusteredIdx := strings.Index(d.SQL, "CREATE UNIQUE CLUSTERED INDEX [IX_active_users_id]")
@@ -72,11 +70,10 @@ func TestIndexedViewBodyDriftRecreatesIndexesInSameBatch(t *testing.T) {
 	assert.Contains(t, d.Reason, "index removal")
 	assert.Contains(t, d.Reason, "IX_active_users_id")
 	assert.Contains(t, d.Reason, "IX_active_users_name")
-	// The session settings are a separate batch from the view — SQL Server
-	// requires ALTER VIEW to be the first statement in its batch.
-	goIdx := strings.Index(d.SQL, "GO")
-	alterIdx := strings.Index(d.SQL, "ALTER VIEW")
-	assert.True(t, goIdx > 0 && alterIdx > goIdx, "GO separator must precede the view batch")
+	// ALTER VIEW is the first statement in the batch — SQL Server requires
+	// it — and the batch carries no separator of its own.
+	assert.True(t, strings.HasPrefix(d.SQL, "ALTER VIEW"), "ALTER VIEW must be the first statement in its batch")
+	assert.NotContains(t, d.SQL, "GO")
 }
 
 func TestIndexedViewMissingLiveCreatesIndexesInSameBatch(t *testing.T) {
@@ -89,7 +86,7 @@ func TestIndexedViewMissingLiveCreatesIndexesInSameBatch(t *testing.T) {
 	assert.Contains(t, d.SQL, "CREATE VIEW [dbo].[active_users] WITH SCHEMABINDING AS")
 	assert.Contains(t, d.SQL, "CREATE UNIQUE CLUSTERED INDEX [IX_active_users_id]")
 	assert.Contains(t, d.SQL, "CREATE INDEX [IX_active_users_name]")
-	assert.Contains(t, d.SQL, "SET NUMERIC_ROUNDABORT OFF")
+	assert.NotContains(t, d.SQL, "NUMERIC_ROUNDABORT")
 	// Indexes come after the view, in declared order of classes.
 	viewIdx := strings.Index(d.SQL, "CREATE VIEW")
 	clusteredIdx := strings.Index(d.SQL, "CREATE UNIQUE CLUSTERED INDEX")
@@ -100,10 +97,10 @@ func TestIndexedViewMissingLiveCreatesIndexesInSameBatch(t *testing.T) {
 	assert.Contains(t, d.Reason, "index(es) created")
 	assert.Contains(t, d.Reason, "IX_active_users_id")
 	assert.NotContains(t, d.Reason, "index removal")
-	// The session settings are a separate batch from the view — CREATE VIEW
-	// must be the first statement in its batch.
-	goIdx := strings.Index(d.SQL, "GO")
-	assert.True(t, goIdx > 0 && viewIdx > goIdx, "GO separator must precede the view batch")
+	// CREATE VIEW is the first statement in the batch — SQL Server requires
+	// it — and the batch carries no separator of its own.
+	assert.True(t, strings.HasPrefix(d.SQL, "CREATE VIEW"), "CREATE VIEW must be the first statement in its batch")
+	assert.NotContains(t, d.SQL, "GO")
 }
 
 func TestIndexedViewAlignedProduceNoDelta(t *testing.T) {
@@ -178,11 +175,12 @@ func TestPlainViewDoesNotGetIndexedSettings(t *testing.T) {
 	deltas := CompareProcedurals(doc, snap)
 	require.Len(t, deltas, 1)
 	d := deltas[0]
-	// A non-indexed view gets the standard settings, not the indexed set.
+	// No settings ride in either batch kind — the engine's per-batch
+	// prerequisites carry them.
 	assert.NotContains(t, d.SQL, "ANSI_PADDING")
 	assert.NotContains(t, d.SQL, "NUMERIC_ROUNDABORT")
-	assert.Contains(t, d.SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, d.SQL, "SET ANSI_NULLS ON")
+	assert.NotContains(t, d.SQL, "SET QUOTED_IDENTIFIER")
+	assert.NotContains(t, d.SQL, "SET ANSI_NULLS")
 }
 
 func TestIndexedViewSkipsNilIndexEntries(t *testing.T) {
@@ -262,4 +260,95 @@ BODY_END
 	assert.Equal(t, OpAlter, d.Op)
 	assert.Contains(t, d.Reason, "index name is required")
 	assert.NotContains(t, d.SQL, "CREATE VIEW")
+}
+
+func TestCompareProceduralsViewIndexFilterRefused(t *testing.T) {
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+view "active_users" {
+  body = <<BODY_END
+
+SELECT id, name FROM dbo.users WHERE status = 'active'
+BODY_END
+  index "IX_active_users_id" {
+    kind = "clustered"
+    unique = true
+    columns = ["id"]
+  }
+  index "IX_active_users_name" {
+    kind = "nonclustered"
+    columns = ["name"]
+    filter = "name <> ''"
+  }
+}
+`))
+	require.NoError(t, err)
+	deltas := CompareProcedurals(doc, alignedViewSnap())
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].Reason, "cannot declare a filter")
+	assert.Contains(t, deltas[0].SQL, "not realized")
+}
+
+func TestCompareProceduralsViewIndexCarriesOmittedDirection(t *testing.T) {
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+view "active_users" {
+  body = <<BODY_END
+
+SELECT id, name FROM dbo.users WHERE status = 'active'
+BODY_END
+  index "IX_active_users_id" {
+    kind = "clustered"
+    unique = true
+    columns = ["id"]
+  }
+  index "IX_active_users_name" {
+    kind = "nonclustered"
+    columns = ["name"]
+  }
+}
+`))
+	require.NoError(t, err)
+	snap := alignedViewSnap()
+	snap.Views[0].Body = "SELECT id, name FROM dbo.users WHERE status = 'inactive'"
+	snap.Indexes = []engine.IndexRecord{
+		{Schema: "dbo", Table: "active_users", Name: "IX_active_users_name", Kind: "nonclustered", Keys: []string{"name"}, KeyDirections: []string{"desc"}},
+	}
+	deltas := CompareProcedurals(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].SQL, "[name] DESC")
+}
+
+func TestCompareProceduralsViewIndexUnmappableDirectionRefused(t *testing.T) {
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+view "active_users" {
+  body = <<BODY_END
+
+SELECT id, name FROM dbo.users WHERE status = 'active'
+BODY_END
+  index "IX_active_users_id" {
+    kind = "clustered"
+    unique = true
+    columns = ["id"]
+  }
+  index "IX_active_users_name" {
+    kind = "nonclustered"
+    columns = ["name"]
+  }
+}
+`))
+	require.NoError(t, err)
+	snap := alignedViewSnap()
+	snap.Views[0].Body = "SELECT id, name FROM dbo.users WHERE status = 'inactive'"
+	// The live view index carries no direction for the key: the omitted
+	// direction cannot be proved, so the ALTER path refuses instead of
+	// recreating the index ascending.
+	snap.Indexes = []engine.IndexRecord{
+		{Schema: "dbo", Table: "active_users", Name: "IX_active_users_name", Kind: "nonclustered", Keys: []string{"name"}},
+	}
+	deltas := CompareProcedurals(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].Reason, "cannot be preserved")
+	assert.Contains(t, deltas[0].SQL, "not realized")
 }

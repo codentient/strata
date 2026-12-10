@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 
+	"strata/internal/desired"
 	"strata/internal/engine"
 )
 
@@ -64,4 +65,22 @@ func (e *Engine) ExecuteBatch(ctx context.Context, target string, batch string) 
 		return engine.BatchUnknown, fmt.Errorf("SQL Server engine has no execution adapter wired; batch execution unavailable")
 	}
 	return live.ExecuteBatch(ctx, batch)
+}
+
+// CompareAll composes every comparison layer into one engine comparison:
+// structural, constraints, procedurals, then synonym deltas, with the
+// synonym outcome alongside for the planner's blocker and skip reporting.
+func CompareAll(doc *desired.Document, snap *engine.Snapshot) engine.Comparison {
+	synonym := CompareSynonyms(doc, snap)
+	deltas := append(CompareStructural(doc, snap), CompareConstraints(doc, snap)...)
+	deltas = append(deltas, CompareProcedurals(doc, snap)...)
+	deltas = append(deltas, synonym.Deltas...)
+	return engine.Comparison{Deltas: deltas, Synonym: synonym}
+}
+
+// Compare is the engine seam the CLI and any other caller use: the whole
+// comparison of a declaration against a snapshot, with refusal semantics
+// owned here and never by the caller.
+func (e *Engine) Compare(doc *desired.Document, snap *engine.Snapshot) engine.Comparison {
+	return CompareAll(doc, snap)
 }

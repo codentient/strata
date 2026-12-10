@@ -245,10 +245,42 @@ func TestCompareProceduralsProcedureBodyDrift(t *testing.T) {
 	assert.Equal(t, OpAlter, d.Op)
 	assert.Contains(t, d.Reason, "body drifted")
 	assert.Contains(t, d.SQL, "CREATE OR ALTER PROCEDURE dbo.CreateUser")
-	// live settings preserved on emit
-	assert.Contains(t, d.SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, d.SQL, "SET ANSI_NULLS ON")
+	// The batch starts with the CREATE OR ALTER statement: the session
+	// settings are the engine's per-batch prerequisites, not batch SQL.
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(d.SQL), "CREATE OR ALTER PROCEDURE"), "the batch starts with its statement")
+	assert.NotContains(t, d.SQL, "SET QUOTED_IDENTIFIER")
 	assert.Contains(t, d.SQL, "INSERT INTO dbo.users (name) VALUES (@name)")
+}
+
+func TestCompareProceduralsRoutineWithUnpreservedSettingsIsRefused(t *testing.T) {
+	doc := procFixture(t)
+	snap := alignedSnap()
+	snap.Routines[0].Body = "CREATE PROCEDURE dbo.CreateUser @name nvarchar(50)\nAS\nBEGIN\n  SELECT 2\nEND"
+	snap.Routines[0].Settings = []string{"ANSI_NULLS=OFF"}
+	deltas := CompareProcedurals(doc, snap)
+	require.Len(t, deltas, 1)
+	d := deltas[0]
+	assert.Equal(t, OpAlter, d.Op)
+	assert.Contains(t, d.Reason, "the live definition captured session settings the plan cannot preserve (ANSI_NULLS OFF)")
+	// The refused alter must not ship SQL that would flip the captured
+	// setting: the batch is a comment naming the lost fact.
+	assert.Contains(t, d.SQL, "/* not realized:")
+	assert.NotContains(t, d.SQL, "CREATE OR ALTER")
+	// The same fact refuses on the kind-drift path: dropping and
+	// re-creating under the prerequisites would lose the captured setting.
+	snap2 := alignedSnap()
+	snap2.Routines[0].Kind = "function"
+	snap2.Routines[0].Settings = []string{"ANSI_NULLS=OFF"}
+	deltas2 := CompareProcedurals(doc, snap2)
+	require.Len(t, deltas2, 1)
+	assert.Contains(t, deltas2[0].Reason, "the live definition captured session settings the plan cannot preserve (ANSI_NULLS OFF)")
+	assert.Contains(t, deltas2[0].SQL, "/* not realized:")
+	assert.NotContains(t, deltas2[0].SQL, "DROP PROCEDURE")
+	// An aligned routine is never rebuilt, so its captured settings are
+	// untouched: nothing drifts, nothing refuses.
+	snap3 := alignedSnap()
+	snap3.Routines[0].Settings = []string{"ANSI_NULLS=OFF"}
+	assert.Empty(t, CompareProcedurals(doc, snap3))
 }
 
 func TestCompareProceduralsFunctionBodyDrift(t *testing.T) {
@@ -275,18 +307,18 @@ func TestCompareProceduralsTriggerBodyDrift(t *testing.T) {
 	assert.Contains(t, d.SQL, "SELECT 1")
 }
 
-func TestCompareProceduralsTriggerKindDrift(t *testing.T) {
+func TestCompareProceduralsMissingDMLTriggerWithSameNamedDDLTriggerCreates(t *testing.T) {
 	doc := procFixture(t)
 	snap := alignedSnap()
-	// live trigger is a DDL trigger under the same name
+	// live DDL trigger under the same name: a different namespace, not drift
 	snap.Triggers[0] = engine.TriggerRecord{Schema: "", Name: "trg_users_insert", Kind: "ddl", Body: "CREATE TRIGGER trg_users_insert ON ALL SERVER FOR CREATE_TABLE\nAS\nBEGIN\n  SELECT 1\nEND"}
 	deltas := CompareProcedurals(doc, snap)
 	require.Len(t, deltas, 1)
 	d := deltas[0]
-	assert.Equal(t, OpDropRecreate, d.Op)
-	assert.Contains(t, d.Reason, "kind drifted")
-	assert.Contains(t, d.SQL, "DROP TRIGGER [trg_users_insert]")
+	assert.Equal(t, OpCreate, d.Op)
+	assert.Equal(t, ObjectRef{Schema: "dbo", Name: "trg_users_insert", Kind: "trigger"}, d.Object)
 	assert.Contains(t, d.SQL, "CREATE TRIGGER dbo.trg_users_insert ON dbo.users AFTER INSERT")
+	assert.NotContains(t, d.SQL, "DROP TRIGGER", "the live DDL trigger is a different object and must survive")
 }
 
 func TestCompareProceduralsRoutineKindDrift(t *testing.T) {
@@ -330,8 +362,8 @@ func TestCompareProceduralsMissingViewProducesCreateDelta(t *testing.T) {
 	view := deltas[0]
 	assert.Equal(t, OpCreate, view.Op)
 	assert.Contains(t, view.Reason, "view not found")
-	assert.Contains(t, view.SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, view.SQL, "SET ANSI_NULLS ON")
+	assert.NotContains(t, view.SQL, "SET QUOTED_IDENTIFIER", "the engine's per-batch prerequisites carry the settings")
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(view.SQL), "CREATE VIEW"))
 	assert.Contains(t, view.SQL, "CREATE VIEW [dbo].[active_users] AS")
 	assert.Contains(t, view.SQL, "SELECT id, name FROM dbo.users")
 }
@@ -343,8 +375,8 @@ func TestCompareProceduralsMissingProcedureProducesCreateDelta(t *testing.T) {
 	proc := deltas[1]
 	assert.Equal(t, ObjectRef{Schema: "dbo", Name: "CreateUser", Kind: "procedure"}, proc.Object)
 	assert.Equal(t, OpCreate, proc.Op)
-	assert.Contains(t, proc.SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, proc.SQL, "SET ANSI_NULLS ON")
+	assert.NotContains(t, proc.SQL, "SET QUOTED_IDENTIFIER", "the engine's per-batch prerequisites carry the settings")
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(proc.SQL), "CREATE PROCEDURE"))
 	assert.Contains(t, proc.SQL, "CREATE PROCEDURE dbo.CreateUser")
 }
 
@@ -363,7 +395,9 @@ func TestCompareProceduralsMissingDDLTriggerProducesCreateDelta(t *testing.T) {
 	snap := &engine.Snapshot{Target: "localhost"}
 	deltas := CompareProcedurals(doc, snap)
 	ddl := deltas[4]
-	assert.Equal(t, ObjectRef{Schema: "dbo", Name: "trg_ddl_database", Kind: "ddl_trigger"}, ddl.Object)
+	// A database-scoped DDL trigger carries no owner schema — its identity
+	// is the bare name.
+	assert.Equal(t, ObjectRef{Schema: "", Name: "trg_ddl_database", Kind: "ddl_trigger"}, ddl.Object)
 	assert.Equal(t, OpCreate, ddl.Op)
 	assert.Contains(t, ddl.SQL, "CREATE TRIGGER trg_ddl_database ON ALL SERVER FOR DROP_TABLE")
 }
@@ -435,7 +469,7 @@ func TestCompareProceduralsNilInputs(t *testing.T) {
 	assert.Nil(t, CompareProcedurals(&desired.Document{DefaultSchema: "dbo"}, nil))
 }
 
-func TestCompareProceduralsDDLTriggerKindDrift(t *testing.T) {
+func TestCompareProceduralsMissingDDLTriggerWithSameNamedDMLTriggerCreates(t *testing.T) {
 	// declared DDL trigger vs a live DML trigger under the same name
 	doc := proceduralDoc(t, `
 ddl_trigger "trg_ddl_kind" {
@@ -458,10 +492,39 @@ BODY_END
 	deltas := CompareProcedurals(doc, snap)
 	require.Len(t, deltas, 1)
 	d := deltas[0]
-	assert.Equal(t, OpDropRecreate, d.Op)
-	assert.Contains(t, d.Reason, "kind drifted")
-	assert.Contains(t, d.SQL, "DROP TRIGGER [dbo].[trg_ddl_kind]")
+	assert.Equal(t, OpCreate, d.Op)
+	assert.Equal(t, ObjectRef{Schema: "", Name: "trg_ddl_kind", Kind: "ddl_trigger"}, d.Object)
 	assert.Contains(t, d.SQL, "CREATE TRIGGER trg_ddl_kind ON ALL SERVER FOR DROP_TABLE")
+	assert.NotContains(t, d.SQL, "DROP TRIGGER", "the live DML trigger is a different object and must survive")
+}
+
+// A database-scoped DDL trigger body drift drops with ON DATABASE: the bare
+// name resolves only the schema-scoped namespace.
+func TestCompareProceduralsDDLTriggerBodyDriftDropsOnDatabase(t *testing.T) {
+	doc := proceduralDoc(t, `
+ddl_trigger "trg_ddl_body" {
+  body = <<BODY_END
+
+CREATE TRIGGER trg_ddl_body ON DATABASE FOR ALTER_TABLE
+AS
+BEGIN
+  SELECT 2
+END
+BODY_END
+}
+`)
+	snap := &engine.Snapshot{
+		Target: "localhost",
+		Triggers: []engine.TriggerRecord{
+			{Schema: "", Name: "trg_ddl_body", Kind: "ddl", Body: "CREATE TRIGGER trg_ddl_body ON DATABASE FOR ALTER_TABLE\nAS\nBEGIN\n  SELECT 1\nEND"},
+		},
+	}
+	deltas := CompareProcedurals(doc, snap)
+	require.Len(t, deltas, 1)
+	d := deltas[0]
+	assert.Equal(t, OpDropRecreate, d.Op)
+	assert.Contains(t, d.SQL, "DROP TRIGGER [trg_ddl_body] ON DATABASE")
+	assert.NotContains(t, d.SQL, "DROP TRIGGER [dbo]")
 }
 
 // A body at or above the CREATE-prefix length that does not carry the
@@ -469,7 +532,7 @@ BODY_END
 func TestCompareProceduralsBodyWithoutCreatePrefixIsVerbatim(t *testing.T) {
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
-		Procedures:    []*desired.Procedure{{Name: "literal", Body: "SELECT 1 FROM t WHERE x = 2 AND y = 3"}},
+		Procedures:    []*desired.Procedure{{Schema: "dbo", Name: "literal", Body: "SELECT 1 FROM t WHERE x = 2 AND y = 3"}},
 	}
 	snap := &engine.Snapshot{
 		Target: "localhost",
@@ -537,9 +600,8 @@ BODY_END
 	}
 	deltas := CompareProcedurals(doc, snap)
 	require.Len(t, deltas, 1)
-	assert.Contains(t, deltas[0].SQL, "SET QUOTED_IDENTIFIER ON")
-	assert.Contains(t, deltas[0].SQL, "SET ANSI_NULLS ON")
-	assert.NotContains(t, deltas[0].SQL, "SET ;")
+	assert.NotContains(t, deltas[0].SQL, "SET ;", "blank captured entries never surface")
+	assert.NotContains(t, deltas[0].SQL, "SET QUOTED_IDENTIFIER")
 }
 
 // A routine body with leading whitespace and the CREATE prefix — the
@@ -548,7 +610,7 @@ func TestCompareProceduralsLeadingWhitespacePreserved(t *testing.T) {
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
 		Procedures: []*desired.Procedure{
-			{Name: "leading", Body: "  CREATE PROCEDURE dbo.leading\nAS\nBEGIN\n  SELECT 1\nEND"},
+			{Schema: "dbo", Name: "leading", Body: "  CREATE PROCEDURE dbo.leading\nAS\nBEGIN\n  SELECT 1\nEND"},
 		},
 	}
 	snap := &engine.Snapshot{
@@ -568,8 +630,8 @@ func TestCompareProceduralsRoutineBodyWithoutCreatePrefixIsVerbatim(t *testing.T
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
 		Procedures: []*desired.Procedure{
-			{Name: "SELECTlike", Body: "SELECT 1"},
-			{Name: "Short", Body: "CREATE"},
+			{Schema: "dbo", Name: "SELECTlike", Body: "SELECT 1"},
+			{Schema: "dbo", Name: "Short", Body: "CREATE"},
 		},
 	}
 	snap := &engine.Snapshot{
@@ -653,4 +715,16 @@ func TestCompareProceduralsEmptyDDLTriggerNameIsRefused(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "expected a DDL trigger-name refusal")
+}
+
+func TestNormalizeBodyFoldsTrailingTerminator(t *testing.T) {
+	// SQL Server stores definitions verbatim, so a creating script that
+	// ended with a terminator keeps it; declared bodies carry none. The
+	// fold treats the terminator — and any whitespace before it — as
+	// non-identity on both sides.
+	assert.Equal(t, NormalizeBody("SELECT 1"), NormalizeBody("SELECT 1;"))
+	assert.Equal(t, NormalizeBody("SELECT 1"), NormalizeBody("SELECT 1 ;"))
+	assert.Equal(t, NormalizeBody("BEGIN SELECT 1; END"), NormalizeBody("BEGIN SELECT 1; END;"))
+	assert.NotEqual(t, NormalizeBody("SELECT 1"), NormalizeBody("SELECT 2"))
+	assert.Equal(t, NormalizeBody("SELECT 1"), NormalizeBody("SELECT /* a /* b */ c */ 1"))
 }

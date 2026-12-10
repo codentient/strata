@@ -45,6 +45,10 @@ type Live interface {
 	ReadTriggers(ctx context.Context) ([]engine.TriggerRecord, error)
 	ReadPartitionFunctions(ctx context.Context) ([]engine.PartitionFunctionRecord, error)
 	ReadPartitionSchemes(ctx context.Context) ([]engine.PartitionSchemeRecord, error)
+	// ReadMetadataVisibility attests complete catalog visibility for the login.
+	// It is a gate, not a section: it returns a bool rather than records, and a
+	// false result means the catalog may be filtered and must not be trusted.
+	ReadMetadataVisibility(ctx context.Context) (bool, error)
 }
 
 // ReadSnapshot reads a fresh, complete, read-only snapshot of the live
@@ -65,6 +69,20 @@ func readSnapshot(ctx context.Context, target string, live Live, bound time.Dura
 	defer cancel()
 
 	snap := &engine.Snapshot{Target: target}
+
+	// Visibility attestation: gate every section read. A login whose metadata
+	// visibility is filtered — no database-level VIEW DEFINITION, not db_owner,
+	// not sysadmin, or an applicable object- or schema-level VIEW DEFINITION
+	// DENY — sees a partial catalog that can masquerade as an empty or complete
+	// database. Refuse before reading any section rather than report a filtered
+	// view as whole.
+	complete, visErr := readMetadataVisibilityBounded(tctx, live)
+	if visErr != nil {
+		return nil, visErr
+	}
+	if !complete {
+		return nil, fmt.Errorf("metadata visibility: cannot establish that all supported objects are visible for %s — the catalog may be filtered: the login lacks database-level VIEW DEFINITION (and is not db_owner or sysadmin), or an object- or schema-level VIEW DEFINITION DENY applies to it directly, through a role, or through PUBLIC — for a Windows-authenticated login any such DENY in the database applies, because group denials arrive through the connection token; grant VIEW DEFINITION and remove every applicable DENY so all objects are visible", target)
+	}
 
 	if err := readKind("schemas", tctx, live.ReadSchemas, func(v []engine.SchemaRecord) { snap.Schemas = v }); err != nil {
 		return nil, err
@@ -199,6 +217,16 @@ func checkCompleteness(snap *engine.Snapshot) error {
 		schemeNames[strings.ToLower(ps.Name)] = true
 	}
 
+	// A type whose underlying base cannot be read is an unverifiable kind: the
+	// snapshot cannot attest what the type is, so it is neither safely
+	// comparable nor verifiably outside the supported set. Refuse by name
+	// rather than silently skip it.
+	for _, t := range snap.Types {
+		if strings.TrimSpace(t.Base) == "" {
+			return fmt.Errorf("type %s.%s: underlying base type not readable — the type cannot be verified as comparable or as outside the supported set", t.Schema, t.Name)
+		}
+	}
+
 	for _, t := range snap.Tables {
 		if t.Temporal {
 			if t.TemporalHistoryTable == "" {
@@ -276,4 +304,41 @@ func classifyError(name string, err error) error {
 		return fmt.Errorf("stalled read (%s): %w", name, err)
 	}
 	return fmt.Errorf("metadata read failed (%s): %w", name, err)
+}
+
+// readMetadataVisibilityBounded runs the visibility attestation under the
+// snapshot bound, mirroring readKind's abort shape: the attestation runs in a
+// goroutine so the bound fires even for a pathologically slow adapter, and a
+// cancelled or elapsed bound is a named error, never a silent pass.
+func readMetadataVisibilityBounded(tctx context.Context, live Live) (bool, error) {
+	if tctx.Err() != nil {
+		return false, classifyVisibilityErr(tctx.Err())
+	}
+	type visResult struct {
+		complete bool
+		err      error
+	}
+	done := make(chan visResult, 1)
+	go func() {
+		complete, err := live.ReadMetadataVisibility(tctx)
+		done <- visResult{complete, err}
+	}()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			return false, classifyError("metadata visibility", res.err)
+		}
+		return res.complete, nil
+	case <-tctx.Done():
+		return false, classifyVisibilityErr(tctx.Err())
+	}
+}
+
+// classifyVisibilityErr maps a cancellation or an elapsed bound during the
+// visibility attestation onto a named, actionable diagnostic.
+func classifyVisibilityErr(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("cancelled (metadata visibility): %w", err)
+	}
+	return fmt.Errorf("stalled read (metadata visibility): %w", err)
 }

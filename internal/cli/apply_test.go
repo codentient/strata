@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"strata/internal/desired"
 	"strata/internal/engine"
 	"strata/internal/publish"
 )
@@ -738,4 +739,132 @@ func TestApplyRefusesEmptyBatchFragments(t *testing.T) {
 		assert.Contains(t, errOut, "batch 2 is empty")
 		assert.Equal(t, 0, len(eng.executed))
 	})
+}
+
+// assertPreflightRefusal checks the refusal contract: a refused history
+// record is appended and the artifact is not consumed by the refusal.
+func assertPreflightRefusal(t *testing.T, dir string, errOut, want string) {
+	t.Helper()
+	assert.Contains(t, errOut, want)
+	b, err := os.ReadFile(filepath.Join(dir, publish.HistoryFileName))
+	require.NoError(t, err)
+	records, err := publish.ParseHistoryRecords(b)
+	require.NoError(t, err)
+	var refused, consumed int
+	for _, r := range records {
+		if r.Outcome == publish.OutcomeRefused {
+			refused++
+		}
+		if r.Outcome == publish.OutcomeSuccess || r.Outcome == publish.OutcomeFailure || r.Outcome == publish.OutcomeInterrupted {
+			consumed++
+		}
+	}
+	assert.GreaterOrEqual(t, refused, 1, "a refused history record is appended")
+	assert.Zero(t, consumed, "the artifact is not consumed by a refusal")
+}
+
+func TestApplyRefusesChangedIndexFilter(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, validStrataHcl)
+
+	// The planned snapshot already carries the filtered index, so the
+	// apply-time mutation below moves the filter on the SAME record:
+	// every other fact of that record — and the whole rest of the
+	// snapshot — stays constant, so only the filter fact can flip the
+	// hash the preflight compares.
+	snap := snapshotWithTarget("localhost", func(s *engine.Snapshot) {
+		s.Indexes = []engine.IndexRecord{{Schema: "dbo", Table: "users", Name: "ix_users_active", Kind: "nonclustered", Keys: []string{"id"}, FilterExpression: "[active] = 1"}}
+	})
+	eng := &fakeEngine{name: "SQL Server", snapshot: snap}
+	stubEngine(t, eng)
+
+	fileBytes, err := os.ReadFile(filepath.Join(dir, "strata.hcl"))
+	require.NoError(t, err)
+	targetNonce, err := publish.FreshNonce()
+	require.NoError(t, err)
+	art := publish.Build(
+		"SQL Server",
+		"localhost",
+		publish.HashBytes(fileBytes),
+		snap.Hash,
+		"CREATE TABLE users (id int)",
+		publish.ClassificationNonDestructive,
+		[]publish.Step{{Object: "dbo.users", Kind: "table", Phase: "primary", Destructive: false, Reason: "table not found in the live database"}},
+		"- table not found in the live database",
+		targetNonce,
+	)
+	artifactBytes := writeArtifact(t, dir, art)
+	writeHistoryRecord(t, dir, art, artifactBytes, publish.OutcomePublished)
+
+	eng.snapshot.Indexes[0].FilterExpression = "[active] = 1 AND [id] > 5"
+
+	code, _, errOut := applyIn(t, dir, "localhost")
+	assert.Equal(t, 2, code)
+	assertPreflightRefusal(t, dir, errOut, "snapshot hash mismatch")
+}
+
+func TestApplyRefusesInaccessibleDefinition(t *testing.T) {
+	dir, eng, _, _ := eligibleFixture(t, "localhost")
+	// A definition the login cannot read aborts the preflight read: the
+	// refusal names the qualified object and nothing is consumed.
+	eng.err = fmt.Errorf("view [audit].[v_events]: definition not readable — the object is encrypted or the login lacks metadata visibility")
+
+	code, _, errOut := applyIn(t, dir, "localhost")
+	assert.Equal(t, 2, code)
+	assertPreflightRefusal(t, dir, errOut, "[audit].[v_events]")
+}
+
+// stallingEngine never returns a snapshot: its read blocks until the caller's
+// context is cancelled — a preflight read stalled past the bound.
+type stallingEngine struct{}
+
+func (stallingEngine) Name() string { return "SQL Server" }
+
+func (stallingEngine) Snapshot(ctx context.Context, _ string) (*engine.Snapshot, error) {
+	<-ctx.Done()
+	return nil, fmt.Errorf("stalled read (schemas): %v", ctx.Err())
+}
+
+func (stallingEngine) ExecuteBatch(context.Context, string, string) (engine.BatchCommit, error) {
+	return engine.BatchConfirmed, nil
+}
+
+func (stallingEngine) Compare(*desired.Document, *engine.Snapshot) engine.Comparison {
+	return engine.Comparison{}
+}
+
+func TestApplyStalledPreflightAbortsAndReleasesLock(t *testing.T) {
+	dir, _, _, _ := eligibleFixture(t, "localhost")
+
+	oldBound := planReadBound
+	planReadBound = 5 * time.Millisecond
+	t.Cleanup(func() { planReadBound = oldBound })
+
+	// The fixture already stubbed the registry; capture that stub so the
+	// rerun below returns to the hermetic fake (no database), not the
+	// production registry — the rerun proves the lock released and
+	// preflight ran again, not that a real engine was consulted.
+	fixtureLookup := lookupEngine
+	lookupEngine = func(name string) (engine.Engine, error) {
+		if name != "SQL Server" {
+			return nil, fmt.Errorf("unsupported engine: %s", name)
+		}
+		return stallingEngine{}, nil
+	}
+	t.Cleanup(func() { lookupEngine = fixtureLookup })
+
+	code, _, errOut := applyIn(t, dir, "localhost")
+	assert.Equal(t, 2, code)
+	assertPreflightRefusal(t, dir, errOut, "stalled read")
+
+	// The exclusive project apply lock is released on the refusal: the next
+	// apply for the same target acquires it again and reaches preflight.
+	lock, lockErr := acquireApplyLock(dir, "localhost")
+	require.NoError(t, lockErr, "the stalled refusal released the apply lock")
+	lock.release()
+
+	lookupEngine = fixtureLookup
+	code, _, errOut = applyIn(t, dir, "localhost")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "not confirmed", "the rerun passes the released lock and preflight, reaching the review gate")
 }

@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"strata/internal/desired"
 )
 
 type testEngine struct{ name string }
@@ -19,6 +21,10 @@ func (e *testEngine) Name() string { return e.name }
 // covered by the sqlserver and CLI tests).
 func (e *testEngine) Snapshot(_ context.Context, _ string) (*Snapshot, error) {
 	return nil, nil
+}
+
+func (e *testEngine) Compare(_ *desired.Document, _ *Snapshot) Comparison {
+	return Comparison{}
 }
 
 func (e *testEngine) ExecuteBatch(_ context.Context, _ string, _ string) (BatchCommit, error) {

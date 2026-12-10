@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strata/internal/desired"
 	"sync"
 )
 
@@ -40,6 +41,12 @@ type Engine interface {
 	// Snapshot reads a fresh, read-only snapshot of the live database.
 	// It never mutates the database and never returns a partial snapshot.
 	Snapshot(ctx context.Context, target string) (*Snapshot, error)
+	// Compare computes the engine's whole comparison of a parsed,
+	// validated declaration against a snapshot: every delta in the
+	// engine's render order plus the synonym outcome. The engine owns
+	// which comparisons run and their refusal semantics; plan rendering,
+	// dependency ordering, and risk classification stay engine-agnostic.
+	Compare(doc *desired.Document, snap *Snapshot) Comparison
 	// ExecuteBatch executes one object-boundary batch of SQL in its own
 	// transaction scope: a failed batch rolls back its own effects, and
 	// committed batches remain committed — the scope is owned by the engine,

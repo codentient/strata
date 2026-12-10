@@ -119,7 +119,10 @@ func statusCmd(dir string, args []string, out, errOut io.Writer) int {
 		return exitCodeFailure
 	}
 
-	report := buildStatusReport(doc, snap)
+	// The shared complete comparison: the engine owns which comparisons
+	// run and their refusal semantics; status reports their facts.
+	comp := eng.Compare(doc, snap)
+	report := buildStatusReport(doc, snap, comp)
 	printStatusReport(out, report)
 	_, _ = fmt.Fprintln(out, "last apply: "+lastRecordedApply(dir, target))
 
@@ -151,21 +154,18 @@ func (r *statusReport) hasDrift() bool {
 }
 
 // buildStatusReport computes the drift between the declared document and
-// the live snapshot using the same comparison layer the plan uses: one
-// delta per drifting declared object, carrying the honest reason — and a
-// separate pass over the snapshot for extra objects the file does not
-// declare. A delta's missing-vs-changed classification comes from the live
-// presence of its object (not the op), so a nonsensical-declaration delta
-// for a missing table still reports as missing.
-func buildStatusReport(doc *desired.Document, snap *engine.Snapshot) statusReport {
+// the live snapshot using the engine's shared complete comparison — the
+// same comparison the plan renders: one delta per drifting declared
+// object, carrying the honest reason — and a separate pass over the
+// snapshot for extra objects the file does not declare. A delta's
+// missing-vs-changed classification comes from the live presence of its
+// object (not the op), so a nonsensical-declaration delta for a missing
+// table still reports as missing.
+func buildStatusReport(doc *desired.Document, snap *engine.Snapshot, comp engine.Comparison) statusReport {
 	defaultSchema := strings.TrimSpace(doc.DefaultSchema)
 
-	synonym := sqlserver.CompareSynonyms(doc, snap)
-	deltas := make([]sqlserver.Delta, 0, 16)
-	deltas = append(deltas, sqlserver.CompareStructural(doc, snap)...)
-	deltas = append(deltas, sqlserver.CompareConstraints(doc, snap)...)
-	deltas = append(deltas, sqlserver.CompareProcedurals(doc, snap)...)
-	deltas = append(deltas, synonym.Deltas...)
+	synonym := comp.Synonym
+	deltas := comp.Deltas
 
 	report := statusReport{}
 	add := func(d sqlserver.Delta) {
@@ -195,7 +195,7 @@ func buildStatusReport(doc *desired.Document, snap *engine.Snapshot) statusRepor
 	if synonym.Blocker != nil {
 		report.blocked = append(report.blocked, driftLine{
 			category: "blocked",
-			object:   "synonym [" + defaultSchema + "].[" + synonym.Blocker.Name + "]",
+			object:   "synonym [" + synonym.Blocker.Schema + "].[" + synonym.Blocker.Name + "]",
 			reason:   strings.TrimSpace(synonym.Blocker.Reason),
 		})
 	}
@@ -294,62 +294,68 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		}
 		declaredSchemas[lower(s.Name)] = true
 	}
-	declaredTableNames := map[string]*desired.Table{}
+	qkey := func(schema, name string) string { return lower(schema) + "." + lower(name) }
+	resolvedSchema := func(schema string) string {
+		if s := strings.TrimSpace(schema); s != "" {
+			return s
+		}
+		return defaultSchema
+	}
+
+	declaredTableKeys := map[string]*desired.Table{}
 	for _, t := range doc.Tables {
 		if t == nil || strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		declaredTableNames[lower(t.Name)] = t
+		declaredTableKeys[qkey(resolvedSchema(t.Schema), t.Name)] = t
 	}
-	declaredTypeNames := map[string]bool{}
+	declaredTypeKeys := map[string]bool{}
 	for _, t := range doc.Types {
 		if t == nil || strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		declaredTypeNames[lower(t.Name)] = true
+		declaredTypeKeys[qkey(resolvedSchema(t.Schema), t.Name)] = true
 	}
-	declaredSequenceNames := map[string]bool{}
+	declaredSequenceKeys := map[string]bool{}
 	for _, q := range doc.Sequences {
 		if q == nil || strings.TrimSpace(q.Name) == "" {
 			continue
 		}
-		declaredSequenceNames[lower(q.Name)] = true
+		declaredSequenceKeys[qkey(resolvedSchema(q.Schema), q.Name)] = true
 	}
-	declaredSynonymNames := map[string]bool{}
+	declaredSynonymKeys := map[string]bool{}
 	for _, s := range doc.Synonyms {
 		if s == nil || strings.TrimSpace(s.Name) == "" {
 			continue
 		}
-		declaredSynonymNames[lower(s.Name)] = true
+		declaredSynonymKeys[qkey(resolvedSchema(s.Schema), s.Name)] = true
 	}
 	declaredViews := map[string]*desired.View{}
-	declaredViewNames := map[string]bool{}
 	for _, v := range doc.Views {
 		if v == nil || strings.TrimSpace(v.Name) == "" {
 			continue
 		}
-		declaredViewNames[lower(v.Name)] = true
-		declaredViews[lower(v.Name)] = v
+		declaredViews[qkey(resolvedSchema(v.Schema), v.Name)] = v
 	}
-	declaredRoutineNames := map[string]bool{}
+	declaredRoutineKeys := map[string]bool{}
 	for _, p := range doc.Procedures {
 		if p == nil || strings.TrimSpace(p.Name) == "" {
 			continue
 		}
-		declaredRoutineNames[lower(p.Name)] = true
+		declaredRoutineKeys[qkey(resolvedSchema(p.Schema), p.Name)] = true
 	}
 	for _, f := range doc.Functions {
 		if f == nil || strings.TrimSpace(f.Name) == "" {
 			continue
 		}
-		declaredRoutineNames[lower(f.Name)] = true
+		declaredRoutineKeys[qkey(resolvedSchema(f.Schema), f.Name)] = true
 	}
-	declaredTriggerNames := map[string]bool{}
+	declaredTriggerKeys := map[string]bool{}
 	for _, t := range doc.Triggers {
 		if t == nil || strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		declaredTriggerNames[lower(t.Name)] = true
+		declaredTriggerKeys[qkey(resolvedSchema(t.Schema), t.Name)] = true
 	}
 	declaredDDLTriggerNames := map[string]bool{}
 	for _, t := range doc.DDLTriggers {
@@ -375,10 +381,6 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 	var blockerKey string
 	if synonym.Blocker != nil {
 		blockerKey = strings.ToLower(strings.TrimSpace(synonym.Blocker.Schema)) + "." + strings.ToLower(strings.TrimSpace(synonym.Blocker.Name))
-	}
-
-	inDefaultSchema := func(schema string) bool {
-		return strings.EqualFold(strings.TrimSpace(schema), defaultSchema)
 	}
 
 	var extra []driftLine
@@ -410,7 +412,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if derived[strings.ToLower(schema)+"."+strings.ToLower(name)] {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredTableNames[lower(name)] != nil {
+		if declaredTableKeys[qkey(schema, name)] != nil {
 			continue
 		}
 		add("table", schema, name)
@@ -421,7 +423,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if name == "" {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredTypeNames[lower(name)] {
+		if declaredTypeKeys[qkey(schema, name)] {
 			continue
 		}
 		add("type", schema, name)
@@ -432,7 +434,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if name == "" {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredSequenceNames[lower(name)] {
+		if declaredSequenceKeys[qkey(schema, name)] {
 			continue
 		}
 		add("sequence", schema, name)
@@ -447,7 +449,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if skipped[key] || key == blockerKey {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredSynonymNames[lower(name)] {
+		if declaredSynonymKeys[qkey(schema, name)] {
 			continue
 		}
 		add("synonym", schema, name)
@@ -458,7 +460,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if name == "" {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredViewNames[lower(name)] {
+		if declaredViews[qkey(schema, name)] != nil {
 			continue
 		}
 		add("view", schema, name)
@@ -469,7 +471,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if name == "" {
 			continue
 		}
-		if inDefaultSchema(schema) && declaredRoutineNames[lower(name)] {
+		if declaredRoutineKeys[qkey(schema, name)] {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(r.Kind))
@@ -496,7 +498,7 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 			})
 			continue
 		}
-		if inDefaultSchema(schema) && declaredTriggerNames[lower(name)] {
+		if declaredTriggerKeys[qkey(schema, name)] {
 			continue
 		}
 		add("trigger", schema, name)
@@ -504,11 +506,11 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 	// Extra indexes on declared tables and declared views: an index the
 	// file does not declare on a declared object is reported — an
 	// undeclared object reports as extra and its indexes ride along.
-	indexOwner := func(owner string) ([]*desired.Index, bool) {
-		if table, ok := declaredTableNames[lower(owner)]; ok {
+	indexOwner := func(schema, owner string) ([]*desired.Index, bool) {
+		if table, ok := declaredTableKeys[qkey(schema, owner)]; ok {
 			return table.Indexes, true
 		}
-		if view, ok := declaredViews[lower(owner)]; ok {
+		if view, ok := declaredViews[qkey(schema, owner)]; ok {
 			return view.Indexes, true
 		}
 		return nil, false
@@ -520,8 +522,8 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if name == "" || owner == "" {
 			continue
 		}
-		declaredIndexes, declared := indexOwner(owner)
-		if !declared || !inDefaultSchema(schema) {
+		declaredIndexes, declared := indexOwner(schema, owner)
+		if !declared {
 			continue
 		}
 		matched := false
@@ -547,8 +549,8 @@ func extraObjects(doc *desired.Document, snap *engine.Snapshot, defaultSchema st
 		if strings.TrimSpace(c.Table) == "" || strings.TrimSpace(c.Name) == "" {
 			continue
 		}
-		table, ok := declaredTableNames[lower(c.Table)]
-		if !ok || !inDefaultSchema(c.Schema) {
+		table, ok := declaredTableKeys[qkey(c.Schema, c.Table)]
+		if !ok {
 			continue
 		}
 		matched := false

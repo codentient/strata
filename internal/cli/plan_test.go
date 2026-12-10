@@ -14,8 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"strata/internal/desired"
 	"strata/internal/engine"
 	"strata/internal/publish"
+	"strata/internal/sqlserver"
 )
 
 // fakeEngine is a test engine stand-in: it returns the canned snapshot
@@ -51,6 +53,12 @@ func (f *fakeEngine) ExecuteBatch(ctx context.Context, target string, batch stri
 		return f.execBatch(ctx, batch)
 	}
 	return engine.BatchConfirmed, nil
+}
+
+// Compare delegates to the SQL Server comparison composition: the fake
+// stands in for the registered engine, not for the comparison itself.
+func (f *fakeEngine) Compare(doc *desired.Document, snap *engine.Snapshot) engine.Comparison {
+	return sqlserver.CompareAll(doc, snap)
 }
 
 // minimalStrataHcl is a file that passes validation with no objects — an

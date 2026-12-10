@@ -88,7 +88,59 @@ func (p *parser) parseRoot(body *hclsyntax.Body) (*Document, error) {
 			return nil, err
 		}
 	}
+	resolveOwners(doc)
 	return doc, nil
+}
+
+// resolveOwners gives every root-level schema-scoped object its resolved
+// owner schema: the declared `schema` attribute when present, otherwise the
+// document default. An absent default_schema leaves omitted owners empty —
+// Validate names the missing default once, and no object identity is
+// invented for it. Database-scoped DDL triggers never carry an owner.
+func resolveOwners(doc *Document) {
+	if strings.TrimSpace(doc.DefaultSchema) == "" {
+		return
+	}
+	for _, t := range doc.Tables {
+		if t != nil && t.Schema == "" {
+			t.Schema = doc.DefaultSchema
+		}
+	}
+	for _, v := range doc.Views {
+		if v != nil && v.Schema == "" {
+			v.Schema = doc.DefaultSchema
+		}
+	}
+	for _, pr := range doc.Procedures {
+		if pr != nil && pr.Schema == "" {
+			pr.Schema = doc.DefaultSchema
+		}
+	}
+	for _, fn := range doc.Functions {
+		if fn != nil && fn.Schema == "" {
+			fn.Schema = doc.DefaultSchema
+		}
+	}
+	for _, tr := range doc.Triggers {
+		if tr != nil && tr.Schema == "" {
+			tr.Schema = doc.DefaultSchema
+		}
+	}
+	for _, ty := range doc.Types {
+		if ty != nil && ty.Schema == "" {
+			ty.Schema = doc.DefaultSchema
+		}
+	}
+	for _, q := range doc.Sequences {
+		if q != nil && q.Schema == "" {
+			q.Schema = doc.DefaultSchema
+		}
+	}
+	for _, s := range doc.Synonyms {
+		if s != nil && s.Schema == "" {
+			s.Schema = doc.DefaultSchema
+		}
+	}
 }
 
 // bodyItem is one source-ordered item of a block body — an attribute or a
@@ -167,25 +219,29 @@ func (p *parser) parseBlock(block *hclsyntax.Block, doc *Document) error {
 		}
 		doc.Views = append(doc.Views, v)
 	case "procedure", "function":
-		body, err := p.decodeRequiredBody(block, name)
+		body, schema, _, err := p.convertProcedural(block, name, true, false)
 		if err != nil {
 			return err
 		}
 		if block.Type == "procedure" {
-			doc.Procedures = append(doc.Procedures, &Procedure{Name: name, Body: body})
+			doc.Procedures = append(doc.Procedures, &Procedure{Name: name, Schema: schema, Body: body})
 		} else {
-			doc.Functions = append(doc.Functions, &Function{Name: name, Body: body})
+			doc.Functions = append(doc.Functions, &Function{Name: name, Schema: schema, Body: body})
 		}
-	case "trigger", "ddl_trigger":
-		body, err := p.decodeRequiredBody(block, name)
+	case "trigger":
+		body, schema, on, err := p.convertProcedural(block, name, true, true)
 		if err != nil {
 			return err
 		}
-		if block.Type == "trigger" {
-			doc.Triggers = append(doc.Triggers, &Trigger{Name: name, Body: body})
-		} else {
-			doc.DDLTriggers = append(doc.DDLTriggers, &Trigger{Name: name, Body: body})
+		doc.Triggers = append(doc.Triggers, &Trigger{Name: name, Schema: schema, On: on, Body: body})
+	case "ddl_trigger":
+		// Database-scoped: never assigned the default schema, and no DML
+		// parent — a `schema` attribute is refused by name.
+		body, _, _, err := p.convertProcedural(block, name, false, false)
+		if err != nil {
+			return err
 		}
+		doc.DDLTriggers = append(doc.DDLTriggers, &Trigger{Name: name, Body: body})
 	case "type":
 		t, err := p.convertType(block, name)
 		if err != nil {
@@ -229,6 +285,12 @@ func (p *parser) convertTable(block *hclsyntax.Block, name string) (*Table, erro
 					return nil, err
 				}
 				t.Partitioning = s
+			case "schema":
+				s, err := p.decodeNameLiteral(item.attr, "schema")
+				if err != nil {
+					return nil, err
+				}
+				t.Schema = s
 			default:
 				return nil, p.errAt(item.attr.NameRange, "unknown table attribute %q", item.attr.Name)
 			}
@@ -236,19 +298,19 @@ func (p *parser) convertTable(block *hclsyntax.Block, name string) (*Table, erro
 		}
 		switch item.block.Type {
 		case "column":
-			c, err := p.convertColumn(item.block)
+			c, err := p.convertColumn(item.block, name)
 			if err != nil {
 				return nil, err
 			}
 			t.Columns = append(t.Columns, c)
 		case "constraint":
-			c, err := p.convertConstraint(item.block)
+			c, err := p.convertConstraint(item.block, name)
 			if err != nil {
 				return nil, err
 			}
 			t.Constraints = append(t.Constraints, c)
 		case "index":
-			idx, err := p.convertIndex(item.block)
+			idx, err := p.convertIndex(item.block, "table", name)
 			if err != nil {
 				return nil, err
 			}
@@ -260,7 +322,9 @@ func (p *parser) convertTable(block *hclsyntax.Block, name string) (*Table, erro
 	return t, nil
 }
 
-func (p *parser) convertColumn(block *hclsyntax.Block) (*Column, error) {
+// convertColumn decodes a column block nested in the table parentName —
+// the parent is named in the schema-inheritance rejection.
+func (p *parser) convertColumn(block *hclsyntax.Block, parentName string) (*Column, error) {
 	name, err := p.blockLabel(block)
 	if err != nil {
 		return nil, err
@@ -273,6 +337,8 @@ func (p *parser) convertColumn(block *hclsyntax.Block) (*Column, error) {
 		}
 		attr := item.attr
 		switch attr.Name {
+		case "schema":
+			return nil, p.errAt(attr.NameRange, "column %q cannot declare a schema; columns inherit their parent table %q's schema", name, parentName)
 		case "type":
 			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "type", false)
 			if err != nil {
@@ -310,6 +376,30 @@ func (p *parser) convertColumn(block *hclsyntax.Block) (*Column, error) {
 				return nil, err
 			}
 			c.Sparse = b
+		case "collation":
+			s, err := p.decodeNameLiteral(attr, "collation")
+			if err != nil {
+				return nil, err
+			}
+			c.Collation = &s
+		case "identity_seed":
+			n, err := p.decodeSignedInt(attr)
+			if err != nil {
+				return nil, err
+			}
+			c.IdentitySeed = &n
+		case "identity_increment":
+			n, err := p.decodeSignedInt(attr)
+			if err != nil {
+				return nil, err
+			}
+			c.IdentityIncrement = &n
+		case "persisted":
+			b, err := p.decodeBool(attr)
+			if err != nil {
+				return nil, err
+			}
+			c.Persisted = &b
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown column attribute %q", attr.Name)
 		}
@@ -325,7 +415,9 @@ func (p *parser) convertColumn(block *hclsyntax.Block) (*Column, error) {
 	return c, nil
 }
 
-func (p *parser) convertConstraint(block *hclsyntax.Block) (*Constraint, error) {
+// convertConstraint decodes a constraint block nested in the table
+// parentName — the parent is named in the schema-inheritance rejection.
+func (p *parser) convertConstraint(block *hclsyntax.Block, parentName string) (*Constraint, error) {
 	name, err := p.blockLabel(block)
 	if err != nil {
 		return nil, err
@@ -337,6 +429,8 @@ func (p *parser) convertConstraint(block *hclsyntax.Block) (*Constraint, error) 
 		}
 		attr := item.attr
 		switch attr.Name {
+		case "schema":
+			return nil, p.errAt(attr.NameRange, "constraint %q cannot declare a schema; constraints inherit their parent table %q's schema", name, parentName)
 		case "kind":
 			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "kind", false)
 			if err != nil {
@@ -367,6 +461,18 @@ func (p *parser) convertConstraint(block *hclsyntax.Block) (*Constraint, error) 
 				return nil, err
 			}
 			c.Expression = s
+		case "on_delete":
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "on_delete", false)
+			if err != nil {
+				return nil, err
+			}
+			c.OnDelete = &s
+		case "on_update":
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "on_update", false)
+			if err != nil {
+				return nil, err
+			}
+			c.OnUpdate = &s
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown constraint attribute %q", attr.Name)
 		}
@@ -374,7 +480,9 @@ func (p *parser) convertConstraint(block *hclsyntax.Block) (*Constraint, error) 
 	return c, nil
 }
 
-func (p *parser) convertIndex(block *hclsyntax.Block) (*Index, error) {
+// convertIndex decodes an index block nested in the table or view
+// parentName — the parent is named in the schema-inheritance rejection.
+func (p *parser) convertIndex(block *hclsyntax.Block, parentKind, parentName string) (*Index, error) {
 	name, err := p.blockLabel(block)
 	if err != nil {
 		return nil, err
@@ -386,6 +494,8 @@ func (p *parser) convertIndex(block *hclsyntax.Block) (*Index, error) {
 		}
 		attr := item.attr
 		switch attr.Name {
+		case "schema":
+			return nil, p.errAt(attr.NameRange, "index %q cannot declare a schema; indexes inherit their parent %s %q's schema", name, parentKind, parentName)
 		case "kind":
 			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "kind", false)
 			if err != nil {
@@ -410,6 +520,18 @@ func (p *parser) convertIndex(block *hclsyntax.Block) (*Index, error) {
 				return nil, err
 			}
 			idx.Included = list
+		case "key_directions":
+			list, err := p.decodeList(attr, "key_directions")
+			if err != nil {
+				return nil, err
+			}
+			idx.KeyDirections = list
+		case "filter":
+			s, err := p.decodeNameLiteral(attr, "filter")
+			if err != nil {
+				return nil, err
+			}
+			idx.Filter = &s
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown index attribute %q", attr.Name)
 		}
@@ -424,7 +546,7 @@ func (p *parser) convertView(block *hclsyntax.Block, name string) (*View, error)
 		if item.block != nil {
 			switch item.block.Type {
 			case "index":
-				idx, err := p.convertIndex(item.block)
+				idx, err := p.convertIndex(item.block, "view", name)
 				if err != nil {
 					return nil, err
 				}
@@ -443,6 +565,12 @@ func (p *parser) convertView(block *hclsyntax.Block, name string) (*View, error)
 			}
 			v.Body = s
 			seen = true
+		case "schema":
+			s, err := p.decodeNameLiteral(attr, "schema")
+			if err != nil {
+				return nil, err
+			}
+			v.Schema = s
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown view attribute %q", attr.Name)
 		}
@@ -453,30 +581,70 @@ func (p *parser) convertView(block *hclsyntax.Block, name string) (*View, error)
 	return v, nil
 }
 
-// decodeRequiredBody requires the `body` attribute (quoted string or plain
-// heredoc) and rejects any other attribute or nested block.
-func (p *parser) decodeRequiredBody(block *hclsyntax.Block, name string) (string, error) {
+// convertProcedural decodes a body-bearing block — procedure, function,
+// DML trigger, or database-scoped DDL trigger. The body is required
+// (quoted string or plain heredoc). allowSchema admits the optional
+// `schema` owner attribute; a database-scoped DDL trigger refuses it by
+// name, because it is never assigned the default schema. allowOn admits
+// the DML trigger's optional `on` parent reference. Nested blocks are
+// refused.
+func (p *parser) convertProcedural(block *hclsyntax.Block, name string, allowSchema, allowOn bool) (body, schema, on string, err error) {
 	seen := false
-	var body string
 	for _, item := range p.bodyItems(block.Body) {
 		if item.block != nil {
-			return "", p.errAt(item.block.TypeRange, "unexpected nested block %q in %s %q", item.block.Type, block.Type, name)
+			return "", "", "", p.errAt(item.block.TypeRange, "unexpected nested block %q in %s %q", item.block.Type, block.Type, name)
 		}
 		attr := item.attr
-		if attr.Name != "body" {
-			return "", p.errAt(attr.NameRange, "unknown %s attribute %q", block.Type, attr.Name)
+		switch attr.Name {
+		case "body":
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "body", true)
+			if err != nil {
+				return "", "", "", err
+			}
+			body = s
+			seen = true
+		case "schema":
+			if !allowSchema {
+				return "", "", "", p.errAt(attr.NameRange, "%s %q does not accept a schema attribute; DDL triggers are database-scoped", block.Type, name)
+			}
+			s, err := p.decodeNameLiteral(attr, "schema")
+			if err != nil {
+				return "", "", "", err
+			}
+			schema = s
+		case "on":
+			if !allowOn {
+				return "", "", "", p.errAt(attr.NameRange, "unknown %s attribute %q", block.Type, attr.Name)
+			}
+			s, err := p.decodeNameLiteral(attr, "on")
+			if err != nil {
+				return "", "", "", err
+			}
+			on = s
+		default:
+			return "", "", "", p.errAt(attr.NameRange, "unknown %s attribute %q", block.Type, attr.Name)
 		}
-		s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "body", true)
-		if err != nil {
-			return "", err
-		}
-		body = s
-		seen = true
 	}
 	if !seen {
-		return "", p.errAt(block.DefRange(), "%s %q requires a body", block.Type, name)
+		return "", "", "", p.errAt(block.DefRange(), "%s %q requires a body", block.Type, name)
 	}
-	return body, nil
+	return body, schema, on, nil
+}
+
+// decodeNameLiteral decodes a quoted-string literal that must name or
+// express something non-empty: the `schema` owner attribute, the DML
+// trigger's `on` parent, a column `collation`, and an index `filter`. An
+// empty or whitespace-only literal reaches no object and no predicate, so
+// it is refused at its source with its location.
+func (p *parser) decodeNameLiteral(attr *hclsyntax.Attribute, name string) (string, error) {
+	s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, name, false)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(s) == "" {
+		return "", p.errAt(attr.Expr.Range(), "%s cannot be empty", name)
+	}
+	return s, nil
 }
 
 func (p *parser) convertType(block *hclsyntax.Block, name string) (*Type, error) {
@@ -499,6 +667,12 @@ func (p *parser) convertType(block *hclsyntax.Block, name string) (*Type, error)
 				return nil, err
 			}
 			t.Length = n
+		case "schema":
+			s, err := p.decodeNameLiteral(attr, "schema")
+			if err != nil {
+				return nil, err
+			}
+			t.Schema = s
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown type attribute %q", attr.Name)
 		}
@@ -515,35 +689,47 @@ func (p *parser) convertSequence(block *hclsyntax.Block, name string) (*Sequence
 		attr := item.attr
 		switch attr.Name {
 		case "start":
-			n, err := p.decodeInt(attr)
+			n, err := p.decodeSignedInt(attr)
 			if err != nil {
 				return nil, err
 			}
 			q.Start = n
 		case "minimum":
-			n, err := p.decodeInt(attr)
+			n, err := p.decodeSignedInt(attr)
 			if err != nil {
 				return nil, err
 			}
 			q.Minimum = n
 		case "maximum":
-			n, err := p.decodeInt(attr)
+			n, err := p.decodeSignedInt(attr)
 			if err != nil {
 				return nil, err
 			}
 			q.Maximum = n
 		case "increment":
-			n, err := p.decodeInt(attr)
+			n, err := p.decodeSignedInt(attr)
 			if err != nil {
 				return nil, err
 			}
-			q.Increment = n
+			q.Increment = &n
 		case "cycle":
 			b, err := p.decodeBool(attr)
 			if err != nil {
 				return nil, err
 			}
 			q.Cycle = b
+		case "schema":
+			s, err := p.decodeNameLiteral(attr, "schema")
+			if err != nil {
+				return nil, err
+			}
+			q.Schema = s
+		case "data_type":
+			s, err := p.decodeLiteral(attr.Expr.Range(), attr.Expr, "data_type", false)
+			if err != nil {
+				return nil, err
+			}
+			q.DataType = &s
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown sequence attribute %q", attr.Name)
 		}
@@ -565,6 +751,12 @@ func (p *parser) convertSynonym(block *hclsyntax.Block, name string) (*Synonym, 
 				return nil, err
 			}
 			s.Target = str
+		case "schema":
+			schema, err := p.decodeNameLiteral(attr, "schema")
+			if err != nil {
+				return nil, err
+			}
+			s.Schema = schema
 		default:
 			return nil, p.errAt(attr.NameRange, "unknown synonym attribute %q", attr.Name)
 		}
@@ -765,4 +957,59 @@ func (p *parser) decodeInt(attr *hclsyntax.Attribute) (int, error) {
 		return 0, p.errAt(r, "%s value %q does not fit in the platform integer range", attr.Name, digits)
 	}
 	return n, nil
+}
+
+// decodeSignedInt decodes the expression at attr as a decimal integer
+// literal with an optional leading minus — the identity seed/increment and
+// sequence start/minimum/maximum/increment facts, the only integer
+// declaration facts that may be negative. The source text must be an
+// optional '-' followed by decimal digits — no hex, no decimal point — and
+// the value must fit in the platform signed integer range; overflow fails
+// here, before engine-specific checks.
+func (p *parser) decodeSignedInt(attr *hclsyntax.Attribute) (int, error) {
+	expr := attr.Expr
+	if !isDecimalNumber(expr) {
+		return 0, p.errAt(expr.Range(), "%s must be a decimal integer", attr.Name)
+	}
+	r := expr.Range()
+	if r.End.Byte > len(p.src) {
+		return 0, p.errAt(r, "%s must be a decimal integer", attr.Name)
+	}
+	digits := string(p.src[r.Start.Byte:r.End.Byte])
+	if len(digits) == 0 {
+		return 0, p.errAt(r, "%s must be a decimal integer", attr.Name)
+	}
+	body := digits
+	if body[0] == '-' {
+		body = body[1:]
+	}
+	if len(body) == 0 {
+		return 0, p.errAt(r, "%s must be a decimal integer, got %q", attr.Name, digits)
+	}
+	for _, c := range body {
+		if c < '0' || c > '9' {
+			return 0, p.errAt(r, "%s must be a decimal integer literal, got %q", attr.Name, digits)
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, p.errAt(r, "%s value %q does not fit in the platform integer range", attr.Name, digits)
+	}
+	return n, nil
+}
+
+// isDecimalNumber reports whether expr is a decimal number literal, or a
+// negation of one — HCL parses -1 as a UnaryOpExpr wrapping a number
+// literal rather than a bare LiteralValueExpr, and the signed integer
+// attributes must accept both forms. The source-text check in
+// decodeSignedInt still enforces the digit-only spelling.
+func isDecimalNumber(expr hclsyntax.Expression) bool {
+	switch e := expr.(type) {
+	case *hclsyntax.LiteralValueExpr:
+		return !e.Val.IsNull() && e.Val.Type().Equals(cty.Number)
+	case *hclsyntax.UnaryOpExpr:
+		inner, ok := e.Val.(*hclsyntax.LiteralValueExpr)
+		return e.Op == hclsyntax.OpNegate && ok && !inner.Val.IsNull() && inner.Val.Type().Equals(cty.Number)
+	}
+	return false
 }

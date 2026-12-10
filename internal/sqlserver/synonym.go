@@ -40,33 +40,11 @@ import (
 	"strata/internal/engine"
 )
 
-// SynonymBlocker is an unsupported live synonym whose name matches a
-// synonym declared in the file. The planner must fail the plan naming it
-// — no artifact is written and no delta for that synonym is rendered.
-type SynonymBlocker struct {
-	Schema     string
-	Name       string
-	TargetForm string // "three-part", "four-part", or "degenerate"
-	Reason     string
-}
-
-// SkippedSynonym is an unsupported live synonym whose name matches no
-// declaration — named in the plan output and skipped. No delta is
-// rendered for it: no retarget, no drop.
-type SkippedSynonym struct {
-	Schema     string
-	Name       string
-	TargetForm string
-}
-
-// SynonymResult is the outcome of comparing declared synonyms against the
-// live snapshot: one delta per drifting declared synonym, the skipped
-// unsupported live synonyms, and any blocker.
-type SynonymResult struct {
-	Deltas  []Delta
-	Skipped []SkippedSynonym
-	Blocker *SynonymBlocker
-}
+type (
+	SynonymBlocker = engine.SynonymBlocker
+	SkippedSynonym = engine.SkippedSynonym
+	SynonymResult  = engine.SynonymResult
+)
 
 // CompareSynonyms compares declared synonyms against the live snapshot.
 func CompareSynonyms(doc *desired.Document, snap *engine.Snapshot) SynonymResult {
@@ -77,12 +55,13 @@ func CompareSynonyms(doc *desired.Document, snap *engine.Snapshot) SynonymResult
 		reason := "default_schema is required"
 		return SynonymResult{Deltas: []Delta{{Object: ObjectRef{Kind: "document"}, Op: OpAlter, Reason: reason, SQL: "/* not realized: " + commentSafe(reason) + " */"}}}
 	}
-	schema := doc.DefaultSchema
 	out := []Delta{}
 	var skipped []SkippedSynonym
 	var blocker *SynonymBlocker
 
-	// Declared names, lower-cased trimmed — name-only match per the spec.
+	// Declared names, lower-cased trimmed — the blocker/skip gate matches on
+	// name alone (the main spec's blocker rule); drift comparison below is
+	// qualified by the resolved owner schema.
 	declaredNames := map[string]bool{}
 	for _, s := range doc.Synonyms {
 		if s == nil || strings.TrimSpace(s.Name) == "" {
@@ -133,7 +112,7 @@ func CompareSynonyms(doc *desired.Document, snap *engine.Snapshot) SynonymResult
 		if s == nil {
 			continue
 		}
-		ref := ObjectRef{Schema: schema, Name: s.Name, Kind: "synonym"}
+		ref := ObjectRef{Schema: s.Schema, Name: s.Name, Kind: "synonym"}
 
 		// Honest refusal before any live lookup.
 		if bad := synonymProblems(s); bad != "" {
@@ -147,17 +126,17 @@ func CompareSynonyms(doc *desired.Document, snap *engine.Snapshot) SynonymResult
 			continue
 		}
 
-		targetSchema, baseObject := resolveSynonymTarget(schema, s.Target)
+		targetSchema, baseObject := resolveSynonymTarget(doc.DefaultSchema, s.Target)
 
 		// Supported live record matching schema+name — drift comparison.
-		live := findLiveSynonym(snap, schema, s.Name)
+		live := findLiveSynonym(snap, s.Schema, s.Name)
 		if live == nil {
 			reason := fmt.Sprintf("synonym %q not present in the live database", ref.String())
 			out = append(out, Delta{
 				Object: ref,
 				Op:     OpCreate,
 				Reason: reason,
-				SQL:    createSynonymSQL(schema, s.Name, targetSchema, baseObject),
+				SQL:    createSynonymSQL(s.Schema, s.Name, targetSchema, baseObject),
 			})
 			continue
 		}
@@ -177,7 +156,7 @@ func CompareSynonyms(doc *desired.Document, snap *engine.Snapshot) SynonymResult
 			Object: ref,
 			Op:     OpDropRecreate,
 			Reason: reason,
-			SQL:    dropCreateSynonymSQL(schema, s.Name, targetSchema, baseObject),
+			SQL:    dropCreateSynonymSQL(s.Schema, s.Name, targetSchema, baseObject),
 		})
 	}
 

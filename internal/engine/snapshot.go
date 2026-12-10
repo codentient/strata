@@ -79,15 +79,30 @@ type ConstraintRecord struct {
 	Columns           []string // the table-side columns the constraint governs
 }
 
-// TypeRecord is one live user-defined type with its base.
+// TypeRecord is one live user-defined type with its underlying base. Base
+// is the underlying system type definition — the parameterized form the
+// catalog facts render (e.g. "varchar(50)", "decimal(19,4)"), never the
+// alias's own name. MaxLength, Precision, Scale, and Nullable are the
+// alias definition's size, precision, scale, and nullability as the
+// catalog reports them — the facts that distinguish two aliases over the
+// same system type.
 type TypeRecord struct {
 	Schema string
 	Name   string
 	Base   string
+	// MaxLength is the underlying type's byte size as the catalog reports
+	// it (-1 for max); Precision and Scale are the precision and scale of
+	// the definition as the catalog reports them.
+	MaxLength int
+	Precision int
+	Scale     int
+	Nullable  bool
 }
 
 // SequenceRecord is one live sequence with the facts the structural
-// comparison needs.
+// comparison needs. DataType is the sequence's data type definition — the
+// parameterized form the catalog facts render ("decimal(19,0)"), or the
+// bare system type name for types that carry no parameters.
 type SequenceRecord struct {
 	Schema      string
 	Name        string
@@ -98,6 +113,11 @@ type SequenceRecord struct {
 	Cycle       bool
 	OwnerSchema string
 	DataType    string
+	// CurrentValue is the last value the live sequence allocated, or nil
+	// when the snapshot could not attest one. Bounds changes and refusals
+	// are judged against it: SQL Server rejects a bounds ALTER that would
+	// leave the issued state outside the new bounds.
+	CurrentValue *int64
 }
 
 // SynonymRecord is one live synonym with its base object and target form.
@@ -134,12 +154,19 @@ type RoutineRecord struct {
 	Signed bool
 }
 
-// TriggerRecord is one live trigger (DML or DDL) with its body.
+// TriggerRecord is one live trigger (DML or DDL) with its body. Schema is
+// the trigger's schema context — for a DML trigger, the parent's schema;
+// for a database-scoped DDL trigger, empty: a DDL trigger is never assigned
+// the default schema. ParentSchema and ParentTable are the catalog-attested
+// parent identity of a DML trigger — the table or view it fires on. A
+// database-scoped DDL trigger carries no parent.
 type TriggerRecord struct {
-	Schema string
-	Name   string
-	Kind   string // "dml" or "ddl"
-	Body   string
+	Schema       string
+	Name         string
+	Kind         string // "dml" or "ddl"
+	ParentSchema string
+	ParentTable  string
+	Body         string
 }
 
 // PartitionFunctionRecord is one live partition function with its

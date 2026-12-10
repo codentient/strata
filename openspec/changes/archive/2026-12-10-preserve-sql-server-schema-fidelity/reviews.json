@@ -1,0 +1,748 @@
+{
+  "specs": {
+    "specs/schema-declaration/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Reviewed the supplied schema-declaration delta against the main schema-declaration spec, the sibling SQL Server diff delta, the main SQL Server diff spec, and openspec/config.yaml. No conflicting or missing observable requirements found.",
+      "sha256": "53f22c23cd22ed6afe927eab0ab49ee6c6769e890bc8d4c50e8d1f078a3d8454"
+    },
+    "specs/sql-server-schema-diff/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Reviewed the supplied SQL Server schema-diff delta against the main schema-diff, schema-declaration, and workflow specs and OpenSpec rules. The prior findings are addressed: omitted attributes no longer imply drift or permission to discard live facts, used sequences cannot silently restart, and metadata refusal permits read-only SQL while prohibiting mutation. Failure, publication, rerun, and stalled-read guarantees remain covered by the governing specs.",
+      "sha256": "79adf933e1e536a3dc8f6d65bba43befc38cdba09add7f6186bc618e8544d58b"
+    },
+    "specs/schema-alignment-workflow/spec.md": {
+      "outcome": "no-findings",
+      "summary": "Reviewed the supplied schema-alignment-workflow delta against the main workflow spec, the SQL Server diff spec and delta, and openspec/config.yaml. Engine coverage, status errors and exit codes, preflight refusal, history, lock release, database state, and rerun behavior are consistent.",
+      "sha256": "be9efa851a7eb5d37af77439260849dd2162067ae90ccc0c7e0cd118e8a31316"
+    }
+  },
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "Attacked and cleared every surface:\n\n1. Scenario conformance — all offline scenarios of \"Schema-scoped declarations retain their owner\" have matching code + tests: same-name-in-two-schemas (per-schema addScope namespace, internal/desired/validate.go:702-735), legacy unqualified fallback (resolveOwners, parser.go:95-144), undeclared owner (ownerCheck, validate.go:627-674), nested-children rejection naming child + parent (parser.go convertColumn/convertConstraint/convertIndex schema cases), DDL trigger database scope (no owner assignment, schema/on refused by name in convertProcedural), trigger owner-vs-parent and table-or-view check (checkTriggerParent, validate.go:452-488), qualified-identity FK/synonym/alias resolution (schema-aware foreignKeyTable/findDeclaredObject/declaredUDT), default-schema fallback that can never pick a namesake schema (single-part decode returns the default as owner; all lookups require schema match), and dotted/]]-escaped identifiers (reference.go decoder + TestReferenceDottedIdentifiers). Plan-time scenarios (missing-on plan refusal, header verbs, DDL ON DATABASE) are correctly absent — later tasks.\n\n2. Decoder correctness — hand-traced every adversarial form from the attack surface ([a]]b].[c], a..b, .a, a., [], [ ], a.b.c, [a, [a]x.b, a]b, tab/newline padding, empty default schema, unicode). No off-by-one or panic (all indexing guarded, including i+1 < n in scanBracketedPart); no infinite loop (strict i advance per iteration); newline-before-bracket and junk-after-close are conservatively rejected; no acceptance hole exists because every decoded reference must still match a declared object case-insensitively (SameName).\n\n3. No regressions — ParameterizedType signature unchanged, so compare.go:173,681,894 call sites are unaffected, and for any file that passes validation (where qualified/undecodable type strings cannot occur) its output is identical to the old code; validateLength's relaxed qualified-builtin case is caught by validateTypeName in the same Validate pass and is pinned by the pre-existing TestValidateRejectsSchemaQualifiedBuiltInWithLength; all rule names pinned by existing tests/specs (\"unsupported/invalid foreign-key target form\", \"unsupported type form\", \"unresolved reference\", \"unknown type name\", \"invalid parameter shape\", \"duplicate name\", \"required\", \"unresolvable\", \"foreign key target not declared\", \"unsupported synonym target\", \"unsupported/invalid synonym target form\") are preserved; nil-entry and nil-document safety retained; determinism retained. The changed duplicate-detail wording (\"in schema %q\") is pinned by no test.\n\n4. Coverage claims spot-checked — read the matrices, not just stats: TestReferenceDecoderSplits (16 accepting forms), TestReferenceDecoderProblems (17 rejecting forms incl. the empty-name partial-schema contract), TestReferenceTypeNameBranches (21 classes covering every validateTypeName decision outcome), TestReferenceLengthFacts (12 + 11 cases), and the named scenario tests all exercise the decision outcomes they claim, including same-name tables in two schemas and wrong-qualified FK targets with namesake-never-satisfies.\n\n5. Quality — godoc on all exported and new unexported identifiers, located errors, no dead code (the len(parts) == 1 guard at reference.go:41 is provably redundant but harmless defense; the uncovered default branch is the documented unreachable panic-guard, matching the reported 41/42).\n\nTwo spec-neutral observations, not findings: checkTriggerParent emits an \"owner mismatch\" diagnostic when default_schema is missing (trigger owner empty) while addScope/ownerCheck skip empty owners — an internal inconsistency that cannot change accept/reject outcomes (the file is invalid regardless and the default-schema diagnostic is named); and the pre-existing if declaredUDT(...) != nil { return \"\" }; return \"\" shape in ParameterizedType was carried over unchanged. Neither violates any spec text.",
+      "task": "1.1 Add resolved owner schemas and one bracket-aware qualified-reference decoder for root objects, FK/synonym targets, aliases, and trigger `on`; enforce namespace-aware duplicates, owner inheritance, DDL trigger scope, default-schema fallback, and dotted/escaped identifiers; verify `go test ./internal/desired -run 'Test.*(Schema|Reference|Owner)' -coverprofile <temp-file>` and a >90% changed line/branch-case matrix, including same-name tables in two schemas and wrong-qualified FK targets (SQL Server).",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "943fc0ab113c0a387441f2e1dd015ecea09f3bd156a7ef129908b51a79744b8f",
+      "checks": [
+        {
+          "command": "go test ./internal/desired -run 'Test.*(Schema|Reference|Owner)' -coverprofile=/tmp/cov-1.1.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok strata/internal/desired 0.014s — 79.5% of statements overall; changed-line coverage from this profile: 290/290 tracked changed executable lines (100%) plus reference.go 41/42 blocks (sole gap: documented unreachable panic-guard), ~99.7% changed statements, above the >90% bar"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 6 packages ok (cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — every file formatted"
+        }
+      ]
+    },
+    "1.2": {
+      "outcome": "no-findings",
+      "summary": "Finding 1 is resolved, verified end to end:\n\n1. Omitted increment offline-valid (HEAD semantics restored) — desired.Sequence.Increment is now *int (internal/desired/doc.go:157), set only when the attribute appears (internal/desired/parser.go:714), and checkSequenceFacts refuses only a declared zero (internal/desired/validate.go:633: q.Increment != nil && *q.Increment == 0). The new test TestSequenceIntegers/\"omitted increment stays unset and validates\" (internal/desired/definition_test.go:915-929) pins exactly the regressed file class — sequence \"s\" { start = 1 } validates clean with Increment nil. The schema_test.go fixture surgery is reverted (no increment lines remain; the file is out of the final diff), so the ownership fixture's pre-1.2 sequences validate clean again — satisfying delta spec scenario \"Existing file needs no new attributes\" (specs/schema-declaration/spec.md:91-93) and design.md Decision 2's \"omitted attributes retain their meaning\" / \"false, zero, empty filter, and omission must not collapse together\".\n2. Declared zero still refused — validate.go:633-635 + TestSequenceIntegers/\"refuses a zero increment\", per the \"Invalid attribute combinations\" scenario's \"a sequence declares ... zero increment\" (spec.md:72).\n3. Negative still accepted — decodeSignedInt unchanged; the negative-quadruple test now dereferences (require.NotNil + *q.Increment == -1), per spec.md:153-155.\n4. Plan-time behavior byte-identical to HEAD — sequenceProblems treats nil and zero alike (internal/sqlserver/compare.go:947: s.Increment == nil || *s.Increment == 0, same \"increment must not be zero\" message); compareSequence's early return at the problems gate (compare.go:967-978) precedes both the drift dereference (compare.go:996-997) and both sequenceDefinition call sites (compare.go:988, 1015), so no nil path reaches them; a missing increment yields the same nonsensical delta with no SQL that HEAD produced for the old model-default 0. New TestCompareStructuralOmittedIncrementIsNonsensical (internal/sqlserver/compare_test.go:1167) pins it. An exhaustive grep confirms no other consumer of Sequence.Increment exists repo-wide (only parser writes; validate + compare read), and doc.go carries no serialization tags.\n5. Re-review of the rest of the final diff — section-level diffing against my first-pass version confirms the only changes are the fix plus its mechanical ripples: expectedMixedDocument/TestParseMixedFile dereference updates (the parity contract is preserved — increment = 1 still parses to 1), and new(expr) pointer helpers (parser_test.go:238, definition_test.go:755), valid under the module's go 1.27. All previously verified behavior stands: the nine-attribute presence model (nil vs []string{} for key_directions, parse-time empty-literal refusal for collation/filter, validate-time domain refusal for on_delete/on_update/data_type, *bool false != omission), decodeSignedInt source-fidelity (rejects \"- 1\", \"-(1)\", \"!true\", \"0x10\", \"1.0\", \"1e3\", +/-1 overflow before engine checks; accepts MinInt/MaxInt and \"-0\"->0 correctly), alias/collation/sequence-type resolution with terminating cycle guards consistent with 1.1's decodeReference/declaredUDT, FK action compatibility over declared columns only, and the spec-driven pinned-test updates. No findings.\n\nFirst-round context: the initial review of this task returned one finding (omitted sequence increment regressed previously valid files, violating the offline validate contract); the fix above was applied, all checks rerun (go test ./... all 6 packages ok, vet/gofmt/build clean, named coverage command exit 0, changed-line coverage 248/254 = 97.6%), and this re-review verified the final diff.",
+      "task": "1.2 Add presence-aware HCL fields for column collation/identity/persistence, index directions/filter, FK actions, sequence data type and signed sequence/identity integers; validate incompatible types, actions, nullability/defaults, filtered-index kinds, zero increments, bounds, and omission; verify `go test ./internal/desired -run 'Test.*(Column|Index|Constraint|Sequence|Integer)' -coverprofile <temp-file>` and a >90% changed line/branch-case matrix for every accepted/rejected literal (SQL Server).",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "d636ee6beb19e50cda155f71f4afeebe7f24e8eaf11806315f4824c891742f06",
+      "checks": [
+        {
+          "command": "go test ./internal/desired -run 'Test.*(Column|Index|Constraint|Sequence|Integer)' -coverprofile=/tmp/cov-1.2.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok strata/internal/desired — 71.2% of statements; changed-line coverage from this profile plus the sqlserver profile: 248/254 changed executable statements (97.6%) — parser.go 77/83 (the 6 uncovered are decodeSignedInt unreachable source guards mirroring decodeInt existing guards), validate.go 167/167, internal/sqlserver/compare.go presence ripple 4/4"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 6 packages ok (cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "gofmt -l internal/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — every file formatted"
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "Finding 1 resolution — verified for all three row shapes. The final diff's only delta is the ReadTypes projection (internal/sqlserver/live.go:690-691) plus the expanded comment; content-diff against the reviewed diff confirms nothing else changed, and the working-tree blob hashes match the diff's index lines and the final diff's sha256 d5fe72eb….\n\n1. Regular alias (is_assembly_type=0): ELSE branch renders type_name(system_type_id); COALESCE is a no-op because an alias's system_type_id always resolves (alias bases are restricted to system types — the task's own probes). Live-verified: the integration test re-passed with varchar(50)/int/decimal(19,4) bases intact.\n2. Assembly-backed user CLR UDT (the unverifiable-on-Linux shape): is_assembly_type=1 short-circuits to '' before type_name is evaluated — system_type_id=240 (NULL, verified live in the first review) and id 0 (\"void type\", also verified live) are both covered. Base comes back \"\" — an honestly unattested marker that marshals distinctly in the hash and can never collide with a real base. No scan failure, no fabrication. The comment's delegation of refusal-vs-skip to the completeness layer matches design Decision 3 (\"verified unsupported kinds may still be skipped; a supported or unknown kind lacking attested identity, visibility, or essential facts is a named blocker\") and the delta's \"Supported facts must be provable before publication\" — the comment even names both hazards, so the defensive shape is self-documenting. (Edge: a hypothetical NULL is_assembly_type falls to ELSE and stays NULL-safe via COALESCE.)\n3. System assembly types (hierarchyid/geometry/geography): excluded by t.is_user_defined = 1 (verified live: all carry is_user_defined=0), and would render '' even if they passed.\n\nMain's sibling-read claim also checks out against the first-review probes: ReadColumns projects type_name(c.user_type_id) (live.go:299), and a geometry column's user_type_id=129 renders \"geometry\" while its system_type_id=240 renders NULL — safe for every row shape, no pre-existing bug outside this diff.\n\nFinal-diff re-review — attack surface re-confirmed clean. All items verified in the first review are unchanged (the diff delta is confined to the ReadTypes projection): trigger query row shapes and WHERE branches (ran the exact query live — table/view/DDL parents correct; trigger names are schema-unique, verified live, so the hash sort key is a total order); hash canonicalization (no omitempty, sort keys and normalize helpers untouched, engine tests pin per-field sensitivity); consumers (compareType/compareSequence/status.go/plan.go — no break or silent behavior change); userSchemaFilter byte-identical rendering; integration harness lifecycle and msdsn round-trip; sequence allocation-state separation (agree).\n\nChecks re-run against the fixed tree: uncached go test ./internal/sqlserver ./internal/engine -run 'Test.*(Snapshot|Type|Trigger)' → both ok; live TestLiveFidelityCatalog with coverprofile against SQL Server 2022 → PASS; gofmt -l internal/ empty; go vet ./... clean. Changed-line coverage re-verified by parsing fresh merged profiles against git diff 05324159: every block intersecting the 96 added lines of live.go is covered (0 uncovered statements); the 51/51 figure is the per-line counting of the same verified substance. Probe artifacts cleaned up (no leftover databases or files in the container).\n\nFirst-round context: the initial review of this task returned one finding (ReadTypes projected type_name(t.system_type_id) into a non-nullable scan with NULL exposure for assembly-backed rows — type_name(240) is NULL live, type_name(0) renders \"void type\"); the CASE/COALESCE fix above was applied, all checks rerun (go test ./... 0 failures, live test PASS, changed-line coverage 51/51), and this re-review verified the final diff.",
+      "task": "2.1 Correct alias-type underlying-base reads and capture alias size/precision/scale/nullability, trigger parent and index/FK/column/sequence fidelity facts in the canonical snapshot hash; verify `go test ./internal/sqlserver ./internal/engine -run 'Test.*(Snapshot|Type|Trigger)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveFidelityCatalog$'` on SQL Server, with >90% changed line/branch-case evidence and same-named cross-schema fixtures.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "d5fe72eb646d01b17ce5ceac17cf6fedb6f105376c5889a96d99782689f50126",
+      "checks": [
+        {
+          "command": "go test ./internal/sqlserver ./internal/engine -run 'Test.*(Snapshot|Type|Trigger)' -coverprofile=/tmp/cov-2.1-offline.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok — sqlserver 35.9%, engine 77.8% of statements; changed-line coverage from merged offline+live profiles vs the pre-task tree: 51/51 changed executable statements (100%) — live.go 51/51, snapshot.go record fields 0/0 (declarations only)"
+        },
+        {
+          "command": "go test -tags=integration ./internal/sqlserver -run ^TestLiveFidelityCatalog$ -coverprofile=/tmp/cov-2.1-live.out -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "PASS against SQL Server 2022 (docker strata-mssql, port 14333), 8 subtests: alias underlying bases and size/precision/scale/nullability facts, DML trigger parents on tables and views, database-scoped DDL triggers, column/index/FK/sequence fidelity facts, same-named cross-schema fixtures"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 6 packages ok (cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go vet ./... && go vet -tags=integration ./internal/sqlserver/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean (offline and integration tags)"
+        },
+        {
+          "command": "gofmt -l internal/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — every file formatted"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        }
+      ]
+    },
+    "2.2": {
+      "outcome": "no-findings",
+      "summary": "Three review rounds, final diff clean. Round 1 found the broad-visibility gate passing while object- or schema-level VIEW DEFINITION DENYs silently filter the catalog (live probes: direct, role, PUBLIC, and schema DENYs all filter; db_owner and sysadmin do not); fixed by making ReadMetadataVisibility return a denyFiltered column enumerating state='D' VIEW DEFINITION permissions with major_id<>0 granted to the login, its transitive roles via a recursive sys.database_role_members CTE, or PUBLIC, suppressed for sysadmin/db_owner (exemption verified live). Round 2 found that Windows-group denials aggregated through the connection token never appear in the relational graph (major) and a doc-comment contradiction (nit); fixed with a conservative Windows-session guard (server_principals sid=SUSER_SID() type 'G'/'U' plus any such DENY refuses), rewritten doc comment, refusal message naming the Windows path, and a guest-inertness pin proving the guard does not over-fire for SQL-authenticated logins. Round 3 attacked the fixed diff with live probes (DENY precedence, db_owner exemption with genuinely unfiltered catalog, CASE branch outcomes, inertness semantics) and returned no findings. Changed-line coverage 94/100 = 94.0% across merged offline+live profiles.",
+      "task": "2.2 Establish complete metadata visibility and abort bounded SQL Server catalog reads on cancellation for plan, status, and apply preflight; reject hidden/encrypted supported objects or unverifiable kinds rather than reporting an empty snapshot; verify `go test ./internal/sqlserver ./internal/cli -run 'Test.*(Completeness|Visibility|Cancel|Bound)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveVisibilityAndAbort$'`, with >90% changed line/branch-case evidence and lock-release/low-permission cases.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "c53b8ac154283a16fc8a6527df4780c9fb0fdf0ae96a2faa43807f6554069712",
+      "checks": [
+        {
+          "command": "go test ./internal/sqlserver ./internal/cli -run 'Test.*(Completeness|Visibility|Cancel|Bound)' -coverprofile=/tmp/cov-2.2-offline-new.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok — offline completeness/visibility/cancel/bound suite; merged with the live profile: changed-line coverage 94/100 = 94.0% (uncovered: connection-open error return and encrypted view/trigger definition-error returns)"
+        },
+        {
+          "command": "go test -tags=integration ./internal/sqlserver -run '^TestLiveVisibilityAndAbort$' -coverprofile=/tmp/cov-2.2-live.out -count=1",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "PASS against SQL Server 2022 (docker strata-mssql, port 14333), 5 subtests: filtered-login refusal then acceptance after grant; DENY paths (direct/role/PUBLIC/schema refuse with named visibility refusal, guest DENY inert for SQL-authenticated logins, db_owner exemption accepted, restoration after every revocation); cancelled read aborts; stalled read aborts at the bound and releases its lock; encrypted module refused by name"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 6 packages ok (cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — every file formatted"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        }
+      ]
+    },
+    "3.1": {
+      "outcome": "no-findings",
+      "summary": "Two review rounds against the final diff (sha256 b66a68fb...). Round 1 returned two MAJOR and one NIT finding, all on the trigger surfaces the task names; all are fixed in this diff or recorded below with disposition. Round 2 found no defect in any changed line and confirmed the fixes under its own live probes; its one MINOR (record-keeping) finding is carried by this receipt.\n\nRound-1 finding 1 (MAJOR, fixed): trigger kind-drift detection crossed namespace boundaries. DML triggers are schema-scoped and DDL triggers database-scoped, so a same-named trigger of the other kind is a different object that coexists, never a kind drift; the old rule emitted a drop-recreate that destroyed the unrelated live trigger (live-probed: declared DDL + live DML namesake dropped the DML trigger, and vice versa). compareTrigger's cross-kind block and the helpers findTriggerByName/otherKind/kindOf are deleted; a missing declared trigger now yields CREATE without touching the other kind. Routine kind drift (procedure<->function) is deliberately KEPT: SQL Server shares that one namespace, so it is a genuine same-object kind change (pinned by TestCompareProceduralsRoutineKindDrift). Pinned by TestCompareProceduralsMissingDMLTriggerWithSameNamedDDLTriggerCreates and TestCompareProceduralsMissingDDLTriggerWithSameNamedDMLTriggerCreates (both assert OpCreate, exact ObjectRef, and NotContains \"DROP TRIGGER\"); round 2 verified all four trigger tests fail against pre-fix code.\n\nRound-1 finding 2 (MAJOR, scope half fixed; batch half deferred): dropTriggerSQL emitted a bare DROP TRIGGER [name] for schemaless (database-scoped) live records, which resolves only the schema-scoped namespace: live-probed Msg 3701 against a DDL-only trigger, and silently dropping a DML namesake when one exists. It now emits DROP TRIGGER [name] ON DATABASE, live-verified to drop exactly the DDL trigger including bracket-escaped names. The remaining half — a trigger delta's DROP+CREATE (or SET-prefixed CREATE) is one step, and apply executes each step as one batch, so 'CREATE TRIGGER' must be the first statement in a query batch fails with Msg 111 for ALL THREE trigger delta shapes: the SET-prefixed CREATE, the DDL drop+create (ON DATABASE form), and the DML drop+create. The DML shape is byte-identical to the task-start tree's output (the diff changed only the DROP clause for schemaless records), so the defect is pre-existing and class-wide, not a 3.1 regression; splitBatches (internal/cli/apply_exec.go:37-54) requires batch-count==step-count, and a step carrying an internal \\nGO\\n (the indexed-view restore shape) would trip its own count check, so the step/batch contract is strained for every CREATE-first object. Resolving all shapes in one place is assigned to 3.2/4.1 (trigger attestation and qualified step identities); the round-2 reviewer verified the deferral rationale as honest for all three shapes.\n\nRound-1 finding 3 (NIT, fixed): compareRoutine/compareTrigger parameters renamed defaultSchema -> ownerSchema so the migration's owner-vs-default distinction is legible to the next reader.\n\nRound-2 MINOR (record-keeping, carried forward, no code change to this diff): round-1 finding 1 is FIXED ONLY IN THE COMPARISON LAYER. strata plan still conflates namespaces end-to-end: plan.go:205-215 eliminates the comparison layer's CREATE delta via name-only findDriftDelta, plan.go:303-307 matches a live DDL trigger to a declared DML trigger by name (its comments at plan.go:298-318 cite \"the comparison layer's kind-drift rule\", which this diff deleted), and teardownSQL (plan.go:767-768) emits a bare DROP TRIGGER [name] for DDL triggers — the exact form fixed here in dropTriggerSQL; live-probed, that bare form both fails with Msg 3701 against a DDL-only trigger and silently drops a DML namesake when one exists. Not a regression from this diff (plan.go behaved identically before it; the diff strictly improves the non-teardown case), and tasks.md 4.1 owns qualified step/dependency/teardown identities (design.md:17). MUST-FIX for 3.2/4.1: qualify those plan.go identities and refresh the stale comments claiming the comparison layer still has kind-drift.\n\nRound-2 observations recorded: (a) the DDL-trigger fixtures pin database-scoped identities with ON ALL SERVER bodies; bodies are opaque at this layer by design (design.md:33) and 3.2's header attestation will refuse ON ALL SERVER, so those fixture bodies need updating when 3.2 lands; (b) the diff also carries task-2.2 closure bookkeeping (reviews.json entry, tasks.md checkbox) that fell in the task-start->working-tree window — no 3.1 substance.\n\nMigration substance verified clean in both rounds: every find*/ObjectRef construction in compare.go/constraint.go/procedure.go/synonym.go uses the declared resolved owner schema (remaining doc.DefaultSchema uses are the four document gates and the spec'd one-part synonym-target fallback); children (columns/indexes/constraints) match under their own parent, including the live-only column drop loops; FK drift compares referenced-table identity; DDL triggers are database-scoped in ref identity, lookup, rendering, and drop emission; the synonym split (qualified drift vs the main spec's name-only blocker gate, spec.md:30) is deliberate, leak-free, and pinned; ObjectRef.String() renders the bare name for schemaless refs with every consumer handling it; consumers plan.go/status.go/apply.go signatures and pre-diff behavior unchanged except where this diff strictly improves them.",
+      "task": "3.1 Migrate SQL Server structural, constraint, synonym, and procedural comparison lookups to qualified identities with parent-qualified children and database-scoped DDL triggers; verify `go test ./internal/sqlserver -run 'Test.*(Compare|Qualified)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveQualifiedComparison$'`, with >90% changed line/branch-case evidence for duplicate names across schemas and exact/case-variant identities.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "b66a68fb2512789ab277a38ba79c574391a454b7a03af5cdd46537ac043e7ad2",
+      "checks": [
+        {
+          "command": "go test ./internal/sqlserver -run 'Test.*(Compare|Qualified)' -coverprofile=/tmp/cov-3.1-offline.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "ok strata/internal/sqlserver — named comparison/qualified suite passes; merged with the live profile, changed-line coverage 42/42 = 100% across compare.go/constraint.go/procedure.go/synonym.go, above the >90% bar; duplicate-names-across-schemas and exact/case-variant identities pinned by qualified_test.go, the three updated/added trigger tests, and TestLiveQualifiedComparison"
+        },
+        {
+          "command": "go test -tags=integration ./internal/sqlserver -run '^(TestLiveQualifiedComparison|TestLiveFidelityCatalog|TestLiveVisibilityAndAbort)$' -count=1 -coverprofile=/tmp/cov-3.1-live.out",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "all three live tests PASS against SQL Server 2022 in a dedicated self-cleaning database: same-named tables/constraints/synonyms in dbo+audit match under their own schema, case-variant declaration aligns, drift in one schema never touches the other"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all 6 packages ok (cli, desired, engine, plan, publish, sqlserver)"
+        },
+        {
+          "command": "go vet ./... && go vet -tags=integration ./internal/sqlserver",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — every file formatted"
+        }
+      ]
+    },
+    "3.2": {
+      "outcome": "no-findings",
+      "task": "3.2 Implement narrow CREATE/ALTER trigger-header attestation of verb, name, DML parent, and DDL `ON DATABASE`; compare live DML parent metadata, preserve raw body bytes, and refuse legacy no-`on` creation/replacement and unrestorable teardowns; verify `go test ./internal/sqlserver -run 'Test.*Trigger' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveTriggerOwnership$'`, with >90% changed line/branch-case evidence for brackets, comments, wrong verb/scope/parent, and rerun after fixing `on`.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "37a6164b1c24c2e924e2fffd1fd949f32e896f10faf81f9bdd22628f17cc887a",
+      "summary": "Two adversarial red-team rounds (redteam32/redteam32b then redteam32r2 on the re-reviewed final diff); no blocking findings remain. Delivered: internal/sqlserver/trigger_header.go (new) with ParseTriggerHeader over a minimal header scanner (whitespace, -- and /* */ comments, bracketed/quoted/bare identifiers with [] and \"\" escape decoding), bare-verb gate (CREATE/ALTER, CREATE OR ALTER), TRIGGER keyword, name with optional qualifier, bare ON, parent resolution (bare DATABASE -> database scope, bare ALL SERVER -> server scope, else schema.table with bare-AS refusal and three-part-parent refusal, space-skipped), delimited identifiers cannot match keywords or verbs (headerScanner.quoted, every comparison gated on the immediately preceding ident ok), and AttestTriggers refusing unsupported live kinds, non-legacy ON without CREATE, missing live, live-parent drift, legacy-qualified ON without CREATE, DDL scope/verb mismatch, DML on-shape (header one-part parent resolved via doc.DefaultSchema per schema-declaration lines 52-54/114), DML verbs, DROP only from approved teardown and only for its own kind, legacy ON without CREATE, and teardown-only DDL alters with no live object. compare.go: compareRoutine ownerSchema rename (pure) and dropped kind-drift gate so same-name DML+DDL trigger pairs stop reporting false drift (live-verified two sys.triggers rows; DROP ... ON DATABASE precision live-verified). plan.go: trigger pre-attestation before step construction; DDL drops use DROP ... ON DATABASE, DML drops keep legacy bare schema-qualified form. Round-1 findings fixed: one-part on + one-part header accepted via doc.DefaultSchema with a well-formed refusal message for the disagreeing case (two new cases pin both directions); delimited verb/keyword refusal; bracketed [dbo].[AS] attested as parent; three-part and spaced three-part parents refused (four parse rows). Round 2 live-verified: no-action/no-event headers fail Msg 156 at apply (unfixed no-AS-clause parse case is apply-time-honest), cross-schema DML parents illegal Msg 156 (DML trigger always resides in its parent schema, so live-parent findTrigger is sound), quoted-flag has no stale path. Changed-line coverage: plan.go 3/3 = 100%, trigger_header.go fully covered by the offline named run. DEFERRALS re-confirmed and assigned to 4.1 (qualified step/dependency/teardown identities): (1) plan.go teardownSQL still emits bare DROP TRIGGER [name] for DDL triggers; round 2 live-verified that with a same-named DML trigger coexisting the bare form silently drops the DML trigger and leaves the DDL trigger alive - silent-corruption-grade, NOT fail-safe; 4.1 must treat it as MUST-FIX, not an honest Msg 3701. (2) Teardown DML matching pairs declared DML triggers within the default schema only (pre-existing). (3) Trigger delta SQL batch granularity: a CREATE/ALTER TRIGGER batch with multiple statements fails Msg 111 at apply; the step-contract task owns per-statement batches. Residual, spec-pinned, no action: a one-part header parent is attested via doc.DefaultSchema while the applied body resolves bare parents by session default schema; caught by the live-parent check on rerun.",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "result": "clean (no files listed)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet -tags=integration ./internal/sqlserver",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go build ./...",
+          "result": "ok",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./...",
+          "result": "ok strata/internal/cli, desired, engine, plan, publish, sqlserver (6/6)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver -run 'Test.*Trigger' -coverprofile=/tmp/cov-3.2-offline.out",
+          "result": "ok; coverage 17.3% of statements; trigger_header.go changed lines fully covered, plan.go 3/3 = 100%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=sqlserver://sa:<pw>@localhost:14333 go test -tags=integration ./internal/sqlserver -run '^TestLiveTriggerOwnership$' -count=1 -coverprofile=/tmp/cov-3.2-live.out",
+          "result": "ok 0.544s; coverage 21.2% of statements; live DML/DDL create/alter/replace, same-name coexistence, ON DATABASE drop precision, and all refusal cases pass on SQL Server 2022",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "3.3": {
+      "outcome": "no-findings",
+      "task": "3.3 Compare and emit explicit column collation, identity seed/increment, and computed PERSISTED; preserve unspecified live facts on unrelated changes, refuse unsafe changes to an existing identity column; verify `go test ./internal/sqlserver -run 'Test.*(Column|Identity|Computed)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveColumnFidelity$'`, with >90% changed line/branch-case evidence for populated rows, aligned omission, and creation values.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "89fa4bd54d4b81ecb76a34da2832c2027f585a079804dfa6ffcf4bd0e15e6b4c",
+      "summary": "Ten adversarial red-team rounds (rounds 1-4 in earlier sessions, then r5, r6b, r7, r8, r9, r10); final round clean on the repackaged diff. Delivered: explicit column-fact comparison and emission in internal/sqlserver/compare.go — collation (declared wins, otherwise the live collation is carried only when the declared type is in the character family via desired.CarriesCollation, pinned by TestCompareStructuralCollationCarryStopsAtNonCharacterType), identity seed/increment (in-place ALTER only when safe; every identity change on an existing identity column refuses with a row-data reason; live-probed Msg 4922/Msg 5074 evidence in comments), computed PERSISTED (rebuild carries declared PERSISTED in the live clause order PERSISTED before NOT NULL), sparse (rebuild carries the live collation, TestCompareStructuralSparseRebuildCarriesLiveCollation), unspecified live facts preserved on unrelated changes, and creation values emitting COLLATE/IDENTITY(seed,inc)/PERSISTED in engine order. Fold layer hardened across rounds: bracket-aware comment stripping, exclusive quote/bracket state in all five scanners, doubled-bracket and literal-bracket sentinels (0x01/0x02), unpaired-quote guard in matchFoldParen, keyword-aware call-paren guard (expression-level keywords only), cast never rewritten inside delimited identifiers, slice bounds guarded. desired/validate.go: CarriesCollation export; computed columns may omit their type (user-approved scope extension; CLI validate verified exit 0 on a typeless computed file; a declared type still validates, pinned in TestColumnPersisted). Residual documented limitation: a bracketed identifier named after an expression-level keyword followed by call parens can fold alike to a glued-name identifier; exact injectivity would require expression parsing, and sentinel-wrapping would break the pinned bracket-insensitive folding that prevents the opposite false-drift failure. Live proof: TestLiveColumnFidelity 5/5 subtests on SQL Server 2022 (aligned omission, explicit collation drift realized in place, identity seed/type refusal leaving populated rows and identity continuation intact, persisted difference recreated with declared persistence).",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "result": "clean (no files listed)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet -tags=integration ./internal/sqlserver",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go build ./...",
+          "result": "ok",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/...",
+          "result": "ok strata/internal/cli, desired, engine, plan, publish, sqlserver (6/6)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver -run 'Test.*(Column|Identity|Computed)' -coverprofile=/tmp/cov-3.3-taskpattern.out",
+          "result": "ok; 32.3% of statements; the task-named pattern selects the column/identity/computed tests",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver -coverprofile=/tmp/cov-3.3-offline.out; changed-line coverage vs task-start blob 83250a8",
+          "result": "ok; 322/337 changed executable lines covered = 95.5%; gaps are fold-scanner defensive returns",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=sqlserver://SA:<pw>@127.0.0.1:14333 go test -tags=integration ./internal/sqlserver -run '^TestLiveColumnFidelity$' -count=1",
+          "result": "ok; 5/5 subtests PASS on SQL Server 2022",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "strata validate (built CLI) on a file with a typeless computed column",
+          "result": "strata.hcl is valid, exit 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "3.4": {
+      "outcome": "no-findings",
+      "task": "3.4 Compare and emit index key direction and filters for eligible table indexes, preserve omitted live facts on rebuild, and reject unsupported/unrestorable view-index forms; verify `go test ./internal/sqlserver -run 'Test.*(Index|View)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveIndexFidelity$'`, with >90% changed line/branch-case evidence for descending+filtered rebuild and unchanged indexed-view restoration.",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "7136cd36f3068ac2146b2b25bd4a31e93fd4d058b3e88dc173732ef011d2066c",
+      "summary": "Task 3.4 implemented and reviewed across five strata-redteam rounds (one round died on a model output error and was re-dispatched). Round 1 against the initial diff returned one medium [INFERENCE] and three lows; its empty-declared-filter finding was refuted by the validator (a filterless index carries the fact, so no payload is needed). Fixed: case-folded direction comparison with length-guarded equality, omitted-facts carry-over only when the declaration omits the fact, WHERE-after-INCLUDE and unique-clustered-first emission order, clustered-plus-filter emitting comment-only DDL-free SQL with a commentSafe'd reason, and explicit comment-only refusals. Round 2 refuted the medium's premise with a direct catalog probe (server stores literals as-is; no CONVERT pinning) and fixed three lows: NormalizeBody trailing-terminator symmetry, block-comment skipping in the explicit column list, and restore-refusal visibility in the step reason. Round 3 confirmed those and returned two lows, both fixed: the refusal restore step no longer asserts restoration, and all block-comment skippers are nesting-aware because SQL Server nests block comments (verified live). Final round verdict: clean against diff sha256 7136cd36f3068ac2146b2b25bd4a31e93fd4d058b3e88dc173732ef011d2066c. Verification: gofmt/vet/build clean including -tags=integration; all unit tests pass; TestLiveIndexFidelity PASS on live SQL Server 2022; full integration suite ok; changed-line coverage 97.2%.\n",
+      "checks": [
+        {
+          "command": "gofmt -l internal/ cmd/",
+          "result": "clean (no files listed)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go build ./...",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet ./...",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go vet -tags=integration ./internal/sqlserver ./internal/plan",
+          "result": "clean",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1",
+          "result": "ok (cli, desired, engine, plan, publish, sqlserver)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/sqlserver -run 'Test.*(Index|View)' -coverprofile /tmp/cov-3.4.out -count=1",
+          "result": "ok; changed-line coverage 97.2% on non-test changed files, merged with the live-test profile; the uncovered changed lines are defensive/unreachable-in-production branches (CREATE fallback path, ViewRecreateSQL refusal return, unterminated-comment tail)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=... go test -tags=integration ./internal/sqlserver -run '^TestLiveIndexFidelity$' -count=1",
+          "result": "PASS (5 subtests): explicit direction+filter realize in the catalog (is_descending_key, filter_definition); omitted direction+filter survive a uniqueness rebuild; view-index omitted direction carries over on the ALTER rebuild; unchanged indexed view drops and restores aligned with the pre-teardown DESC and its clustered index",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok (full integration suite after the snapshot-join and NormalizeBody changes)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "3.5": {
+      "task": "3.5 Compare and emit explicit FK delete/update actions and preserve unspecified live actions during unrelated rebuilds; verify `go test ./internal/sqlserver -run 'Test.*Constraint' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveReferentialActions$'`, with >90% changed line/branch-case evidence for cascade, set-null/default, trust restoration, and refusal without an attested action.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "729fc93df888ac44c9f9babaea3ff507a7af3ad9fa69fc46a2b2f1511bdf1219",
+      "summary": "Task 3.5 implemented and reviewed in two strata-redteam rounds. Round 1 found one high: actionKeyword emitted the catalog desc spelling SET_DEFAULT instead of the T-SQL grammar SET DEFAULT, so any set_default action would fail at apply time, and two unit assertions pinned the broken spelling. Verified live on SQL Server 2022 (spaced SET DEFAULT creates the FK; SET_DEFAULT in DDL is a syntax error), fixed the emission, corrected the assertions, and added two live subtests: a declared set_default action drifts, emits spaced SQL, applies, and reads back SET_DEFAULT from the catalog; a preserved set_default action survives an unrelated rebuild. Round 2 verdict: clean against diff sha256 729fc93df888ac44c9f9babaea3ff507a7af3ad9fa69fc46a2b2f1511bdf1219. Implementation: foldAction folds declared snake_case, catalog underscored, and spaced forms to one key; explicit actions drift and emit; omitted actions match any live value, carry the attested live action through a rebuild, and refuse when the live action is unattested; missing-FK creation emits only declared actions; constraintProblems refuses unknown declared actions; the constraint.go package doc now states the action contract. Verification: gofmt/vet/build clean incl -tags=integration; full unit and integration suites pass (TestLiveReferentialActions 5 subtests on live SQL Server 2022); changed-line coverage 97.0%.\n",
+      "checks": [
+        {
+          "command": "go test ./internal/sqlserver -run Test.*Constraint -coverprofile /tmp/cov-3.5.out -count=1",
+          "result": "ok; changed-line coverage 97.0% on non-test changed files, merged with the live-test profile; the only uncovered changed lines are the unreachable unknown-declared-action emission fallback (constraintProblems refuses unknown actions first)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=... go test -tags=integration ./internal/sqlserver -run ^TestLiveReferentialActions -coverprofile /tmp/cov-3.5-live.out -count=1",
+          "result": "ok on live SQL Server 2022: omitted actions survive a rebuild and align afterward; explicit action drift realizes in the catalog; disabled constraint re-enables without touching actions; declared set_default realizes; preserved set_default survives an unrelated rebuild",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/ cmd/; go build ./...; go vet ./...; go vet -tags=integration ./internal/sqlserver ./internal/plan",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1; STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok: full unit suite and full integration suite pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "3.6": {
+      "task": "3.6 Compare and faithfully create alias types and signed/typed sequences, preserve sequence type and next allocation state on a rebuild or refuse a used-sequence type change before publication; verify `go test ./internal/sqlserver -run 'Test.*(Type|Sequence)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/sqlserver -run '^TestLiveTypeAndSequenceFidelity$'`, with >90% changed line/branch-case evidence for numeric(precision,0), negative increments, alias base, and issued values.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "6a54dbfb8d02a912cddaa3f7b838ec17f684cb2622c88e250ee0581756f6b008",
+      "summary": "Task 3.6 implemented and reviewed in three strata-redteam rounds. No pre-task tree snapshot exists for 3.6 (the oldest snapshot predates 3.5), so the gate reviewed the task by file/function scope (/tmp/3.6-scope.txt, sha256 6a54dbfb...) instead of a diff snapshot. Round 1 returned seven findings: (F1) CREATE emitted the raw data_type literal, and an unqualified alias in an AS clause binds to the applying login's default schema, not the declaration's; (F2) lexical decimal folding never converged for single-parameter or leading-zero declarations (the plan refused the object it had just created); (F3) minimum == maximum passed every gate and emitted SQL SQL Server rejects (Msg 11705), reachable through omitted min/max; (F4) bounds ALTERs were not checked against the live allocation state (Msg 11704 apply-failure loop); (F5) refusals named the sequence but never its allocation state; (F6) omitted increment was diagnosed as declared zero; (F7) precision > 38 and bounds outside the resolved type's own range emitted apply-failing SQL. All fixed: canonical-base emission, numeric decimal normalization in desired (decimal(10) -> decimal(10,0), bare -> decimal(18,0)), strict min < max, CurrentValue restored to the snapshot and bounds-vs-state and bounds-vs-type-range refusals (declared and omitted-type paths) naming the live state or type, distinct omitted/zero increment diagnostics, and total sequenceTypeRange with comma-less guards. Round 2 verified F1-F7 clean and found one MEDIUM residual: the bounds-vs-type-range check was skipped when data_type was omitted (six live 11708 shapes emitted as ALTERs). Fixed with a check against sequenceTypeRange(foldSeqType(live.DataType)) that skips unattested live types. Round 3 verdict: clean bill - all six 11708 shapes refused naming the live type, no over-refusal at range edges, no panic path, convergence stable, tests honest. Design decision recorded: a type or start change on an existing live sequence is refused (comment-only delta) rather than rebuilt, because ALTER SEQUENCE accepts neither AS nor START WITH, RESTART WITH rewrites start_value, and a never-issued sequence is indistinguishable from one that issued exactly once; the spec sanctions refusal and plan.Render refuses the whole plan before artifact publication.",
+      "checks": [
+        {
+          "command": "go test ./internal/sqlserver ./internal/desired -run 'Test.*(Type|Sequence)' -coverprofile /tmp/cov-3.6-unit.out -count=1",
+          "result": "ok; changed-line coverage 93.7% over the task ranges (merged with the live profile); uncovered lines are ReadSequences DB error paths and merged condition lines",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=... go test -tags=integration ./internal/sqlserver -run ^TestLiveTypeAndSequenceFidelity -coverprofile /tmp/cov-3.6-live.out -count=1",
+          "result": "ok on live SQL Server 2022: alias sequence aligns through its base; a type change on a live sequence refuses naming its allocation state and leaves the database untouched; an unrelated ALTER preserves issued allocation; missing typed and alias sequences create with the declared/base type and align on re-compare; bounds excluding the issued state refuse",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1; STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok: full unit suite and full integration suite pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "4.1": {
+      "task": "4.1 Route SQL Server comparison and emission through the registered engine instead of direct CLI calls, keeping dependency ordering and risk classification generic; use qualified step/dependency/teardown identities without changing payload or artifact JSON format; verify `go test ./internal/plan ./internal/cli ./internal/engine -run 'Test.*(Plan|Dependency|Engine)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/cli -run '^TestLiveCrossSchemaPlan$'`, with >90% changed line/branch-case evidence for same names and once-per-plan restore (SQL Server).",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "5a16d35cba556086e6dd834b9d860e6f6740f0568cd5827547333b15ac4297ea",
+      "summary": "Task 4.1 implemented and reviewed in four strata-redteam rounds. No pre-task tree snapshot exists for 4.1 (the oldest snapshot predates 3.6), so the gate reviewed the task by file/function scope (/tmp/4.1-scope.txt, sha256 5a16d35c...) instead of a diff snapshot. The task routes SQL Server comparison and emission through the registered engine seam (engine.Compare / sqlserver.CompareAll aliases) instead of direct CLI calls, keeps dependency ordering and risk classification generic, and carries qualified (schema, kind, name) identities through steps, the dependency graph, teardown and restore without changing payload or artifact JSON format; DDL triggers stay schema-free, and the restore step's ObjectRef carries the declared identity while teardown refs carry the live identity. Round 1 returned five findings: (HIGH) a refused restore shipped as a comment-only batch, so apply succeeded and permanently lost the dropped module; (MEDIUM) the routine alter path flipped captured session settings without refusing; (MEDIUM) findDriftDelta's schema qualification was untested; (LOW) a stale trigger-matching comment; (LOW, pre-existing) same-name declarations in two schemas over-reject. Round 2: (MEDIUM) the kind-drift emit path still discarded unpreserved captured settings; (MEDIUM) the round-1 qualification test did not pin the changed line (mutation-verified). Round 3: (HIGH) the moved refusal fired on aligned routines, so one legacy-settings procedure blocked every plan with a false 'drifted' reason, violating the aligned-snapshot empty-artifact scenario. All substantive findings fixed; the pre-existing double-declaration over-rejection is retained deliberately as a conservative refusal. Every fix is pinned by a unit test, and the three matching fixes (findDriftDelta schema gate, compareRoutine settings-refusal kind/body gate, whole-plan restore refusal) were each mutation-checked: reverting the gate makes the pinning test fail. Session settings are preserved by the engine's per-batch prerequisites (QUOTED_IDENTIFIER/ANSI_NULLS ON floors); anything else captured on a live routine now refuses before publication — on restore, on body drift, and on kind drift — while aligned routines never refuse.",
+      "checks": [
+        {
+          "command": "go test ./internal/plan ./internal/cli ./internal/engine -run 'Test.*(Plan|Dependency|Engine)' -coverprofile /tmp/cov-4.1-unit.out -count=1",
+          "result": "ok; changed-line coverage 115/120 = 95.8% over the task ranges (merged unit + live profiles); uncovered lines are the pre-existing ViewRecreateSQL index-refusal branch, the live prerequisite error path, and the restoreSQL nil-declaration branch",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=server=127.0.0.1,14333;user id=sa;password=Strata!E2E-Test-2026;encrypt=disable go test -tags=integration ./internal/cli -run '^TestLiveCrossSchemaPlan$' -count=1",
+          "result": "ok on live SQL Server 2022: same-name objects in dbo and audit stay distinct through plan, apply, and post-apply snapshot; exactly one teardown and one restore per dropped column; qualified step, dependency, and restore identities verified in the published artifact and database",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1; STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok: full unit suite and full integration suite pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "mutation checks (scratch-copy or revert-and-restore, tree restored green each time)",
+          "result": "name-only findDriftDelta fails TestQualifiedDriftMatchingKeepsOtherSchemaDeltaPrimary; ungated settings refusal fails the aligned sub-case of TestCompareProceduralsRoutineWithUnpreservedSettingsIsRefused; body-drift-only refusal fails the kind-drift sub-case of the same test",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "4.2": {
+      "task": "4.2 Make SQL Server `strata status` use the shared complete comparison and report qualified missing/extra/changed facts or an exit-2 blocker, never no-drift on incomplete metadata; verify `go test ./internal/cli -run 'Test.*Status' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/cli -run '^TestLiveCrossSchemaStatus$'`, with >90% changed line/branch-case evidence for other-schema namesakes, third-schema extras, permissions, and bounded cancellation.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "fdd99b7d7256e39f25af6b4045a49c564bd145919afd1f053eb9e745c1bcbe4b",
+      "summary": "Task 4.2 implemented and reviewed in three strata-redteam rounds. No pre-task tree snapshot exists for 4.2, so the gate reviewed the task by file/function scope (/tmp/4.2-scope.txt, sha256 fdd99b7d...) instead of a diff snapshot. statusCmd now compares through the registered engine seam (eng.Compare) instead of four direct sqlserver comparison calls, and buildStatusReport consumes the engine's Comparison. The review exposed a real defect the live test caught: extraObjects matched declarations by name gated to the default schema, so a declared object in another schema (audit.events) was reported as EXTRA; declaration matching is now qualified on resolved-schema + name for all seven schema-scoped kinds (DDL triggers remain schema-free), index and constraint ownership match on the qualified owner, and the default-schema gate is gone. Round 1 returned five findings: (MEDIUM) the new scenario tests did not fail against the old name-only matcher — the namesake test now pins the absence of any false extra and the missing-qualified test pins the namesake live object as extra; (LOW-MEDIUM, pre-existing) the blocked-synonym identity printed the file default schema instead of the blocker's own schema; (LOW) a test comment asserted behavior the code does not have (empty undeclared schemas ARE extra); (LOW) the live test did not check the recorded apply outcome; (INFO) one permissions test duplicates an older snapshot-error test. Round 2 left two residues, both fixed in round 3: the blocker extra-skip had no test lock (now pinned) and the scope artifact's round-1 section carried two stale claims (corrected, coverage artifact regenerated). The qualified-key rewrite, engine-seam routing, exit-2 blocker semantics (unreadable definition, failed visibility attestation, stalled read), and read-only behavior were verified clean.",
+      "checks": [
+        {
+          "command": "go test ./internal/cli -run 'Test.*Status' -coverprofile /tmp/cov-4.2-task.out -count=1",
+          "result": "ok; changed-line coverage over status.go 122-125, 156-168, 297-573 (merged unit + live profiles) 140/140 = 100%; uncovered none in scope",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=server=127.0.0.1,14333;user id=sa;password=Strata!E2E-Test-2026;encrypt=disable go test -tags=integration ./internal/cli -run '^TestLiveCrossSchemaStatus$' -count=1",
+          "result": "ok on live SQL Server 2022: aligned two-schema database reports no drift and shows the recorded apply; a column added to audit.events only exits 2 naming [audit].[events] and never [dbo].[events]; restoring it makes the rerun exit 0 on a fresh read",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1; STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok: full unit suite and full integration suite pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "4.3": {
+      "task": "4.3 Preserve SQL Server apply preflight hash-lock and refused-history/eligibility behavior with new snapshot facts and bounded read abort; verify `go test ./internal/cli ./internal/publish -run 'Test.*(Apply|History|Snapshot)' -coverprofile <temp-file>` plus `go test -tags=integration ./internal/cli -run '^TestLiveFidelityPreflight$'`, with >90% changed line/branch-case evidence for changed filter, inaccessible fact, timeout/lock release, and old-artifact replan.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "40ddb87c11116880799f61b64788b40dad051151758d74adaa2a4a87b32965fa",
+      "summary": "Task 4.3 implemented and reviewed in two strata-redteam rounds. No pre-task tree snapshot exists for 4.3, so the gate reviewed the task by file/function scope (/tmp/4.3-scope.txt, sha256 62581b88...) instead of a diff snapshot. The preflight hash lock already compared a fresh, ctx-bounded snapshot read against the artifact's recorded SnapshotSHA256 before any batch ran, and engine.Snapshot's canonical hash covers every fidelity fact the change added (index filter expressions, sequence allocation state, routine settings, and the rest), so the lock binds the new facts without new production code; the only production change is planReadBound const->var at the same 30-second production value so tests can exercise the stalled-read abort. New evidence: unit tests for a changed index filter (hash-lock refusal), an inaccessible definition (named qualified object, refusal, unconsumed artifact), and a stalled preflight read (named stalled-step refusal, exclusive project apply lock released and reacquirable, rerun reaches preflight); live TestLiveFidelityPreflight on SQL Server 2022 shows a filtered index whose predicate moves before any apply refusing on the hash lock twice without consuming the artifact, then a re-planned artifact aligning the filter and an empty follow-up plan. Changed-line coverage over plan.go 20-24 and apply.go 381-398/454-465: 10/10 = 100%. Round 1 found the evidence gap the contract cared about: no test pinned the new fidelity facts to the snapshot hash (json:\"-\" on any of them survived the whole suite); the filter test now mutates the filter on the same index record the plan was taken from, and engine-level tamper pins cover FilterExpression, KeyDirections, CurrentValue, Settings, and Signed, each mutation-checked to fail. Round 2 confirmed the pins and left nothing open.",
+      "checks": [
+        {
+          "command": "go test ./internal/cli ./internal/publish -run 'Test.*(Apply|History|Snapshot)' -coverprofile /tmp/cov-4.3-task.out -count=1",
+          "result": "ok; changed-line coverage over plan.go 20-24, apply.go 381-398, apply.go 454-465 (merged unit + live profiles) 10/10 = 100%",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=server=127.0.0.1,14333;user id=sa;password=Strata!E2E-Test-2026;encrypt=disable go test -tags=integration ./internal/cli -run '^TestLiveFidelityPreflight$' -count=1",
+          "result": "ok on live SQL Server 2022: a filtered index whose predicate moves before any apply refuses on the snapshot hash lock (exit 2) without consuming the artifact; a rerun refuses the same way; the re-planned artifact aligns the filter and the next cycle is an empty plan",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1; STRATA_MSSQL_DSN=... go test -tags=integration ./internal/... -count=1",
+          "result": "ok: full unit suite and full integration suite pass",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.1": {
+      "task": "5.1 Exercise a dedicated SQL Server database end to end: validate a two-schema file, publish and approve an empty aligned plan, change an explicit filter/FK action, inspect the exact artifact, apply, confirm status is clean and stored definitions survived; run `go test -tags=integration ./internal/cli -run '^TestLiveFidelityWorkflow$' -count=1` and record database state, exit codes, artifact/history observations, and SQL Server engine tested.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "6a35bcf19598891f7279c8668821d2fee00904a0e471e52c0be00afec062fd80",
+      "summary": "Task 5.1 evidenced end to end on a dedicated live SQL Server database through the real CLI. TestLiveFidelityWorkflow (new file internal/cli/live_fidelity_workflow_integration_test.go) validates a two-schema HCL file (exit 0), plans and applies an all-create artifact (dbo.events, audit.events, audit.v_audit_events), publishes and approves the aligned empty plan (0 steps, apply exit 0 with 'empty plan'), mutates the filtered index predicate live, inspects the exact artifact (a step reason names ix_events_active; the payload carries the declared 'WHERE [active] = 1' and not the live '[id] > 5'), applies it (exit 0), confirms status clean (exit 0), and confirms the stored view body and index filter survived in a fresh snapshot. The engine creates objects, never schemas, so audit is created live before the plan; the dedicated database is dropped in t.Cleanup. Reviewed in one strata-redteam round. No production code changed.",
+      "checks": [
+        {
+          "command": "go test -tags=integration ./internal/cli -run '^TestLiveFidelityWorkflow$' -count=1",
+          "result": "ok on live SQL Server: validate exit 0; all-create plan and apply exit 0; aligned empty plan published and approved exit 0; drifted-filter artifact names ix_events_active with the declared filter in the payload; re-apply exit 0; status exit 0; stored view body and index filter present in the fresh snapshot",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1",
+          "result": "ok: full unit suite passes",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    },
+    "5.2": {
+      "task": "5.2 Exercise SQL Server refusal and recovery end to end: hidden metadata, wrong-scope trigger header, issued sequence type change, and an omitted live fact that cannot be preserved; run `go test -tags=integration ./internal/cli -run '^TestLiveFidelityRefusals$' -count=1` and verify no payload/DDL, unchanged prior artifact and publication history, named exit-2 errors, released locks, and successful fresh rerun after each resolvable blocker.",
+      "outcome": "no-findings",
+      "specsSha256": "06e6bd21366dadfdf1b92f1d9b8582ed2e9e9d614eec0dd946560c1ad74718f8",
+      "diffSha256": "79888653831c7e48c4765205b3f2bc585f48e1b1b130a4a04db4c19a49b51b30",
+      "summary": "Task 5.2 evidenced end to end on a dedicated live SQL Server database through the real CLI. TestLiveFidelityRefusals (same new file) exercises five blockers, each asserting the refusal contract — exit 2, the named message, prior artifact byte-identical, publication history append-only, live snapshot unchanged where readable — and a resolved fresh rerun at exit 0: an encrypted procedure (hidden metadata, named z_encrypted), a declared DDL trigger whose header opens ON ALL SERVER (the header refusal is on the declaration), an issued sequence whose declared type changes (named allocation state / last issued value), a routine created under SET ANSI_NULLS OFF whose body drifts (named captured session settings the plan cannot preserve; the setting is captured on a dedicated connection because session state does not survive the pool and CREATE PROCEDURE must be first in its batch), and a refused apply under a moved snapshot hash that releases the exclusive apply lock (acquireApplyLock then succeeds). Reviewed in two strata-redteam rounds: round 1 found two mediums (the history check was a prefix test that an appended refusal record would satisfy, mutation-proved; the fifth blocker lacked a no-DDL check and a recovery rerun) and four lows (asymmetric snapshot reads skipped silently, the ANSI_NULLS resolution proved avoidance without asserting the fact survived, the issued-value premise was decorative, the trigger assertion matched a fragment present in the declared input); all fixed and the history check mutation-proved against a planCmd append mutant. No production code changed.",
+      "checks": [
+        {
+          "command": "go test -tags=integration ./internal/cli -run '^TestLiveFidelityRefusals$' -count=1",
+          "result": "ok on live SQL Server: all five blockers refuse with exit 2 and named messages; prior artifact and publication history unchanged; no DDL executed; locks released; each resolvable blocker's fresh rerun exits 0",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "gofmt -l internal/; go vet ./internal/...; go vet -tags=integration ./internal/...",
+          "result": "clean: no gofmt diffs, build and vet pass including the integration tag",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        },
+        {
+          "command": "go test ./internal/... -count=1",
+          "result": "ok: full unit suite passes",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ]
+        }
+      ]
+    }
+  }
+}

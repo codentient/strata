@@ -366,23 +366,13 @@ func TestTeardownRestoreRoutineWithCapturedSettings(t *testing.T) {
 
 	deltas := []sqlserver.Delta{tableDropColumnDelta("dbo", "orders")}
 
-	rendered, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
-	require.NoError(t, err)
-
-	restore := stepsByPhase(rendered, PhaseRestore)
-	require.Len(t, restore, 1)
-	// The restored module carries the captured point-in-time settings — the
-	// non-default values — never the default floor. The settings block
-	// terminates with a semicolon before the body, byte-identical to the
-	// CREATE path.
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "SET ANSI_NULLS=OFF")
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "SET QUOTED_IDENTIFIER=OFF")
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "SET QUOTED_IDENTIFIER=OFF;\nCREATE PROCEDURE dbo.usp_orders")
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "CREATE PROCEDURE dbo.usp_orders")
-
-	teardown := stepsByPhase(rendered, PhaseTeardown)
-	require.Len(t, teardown, 1)
-	require.Contains(t, rendered.Steps[teardown[0]].SQL, "DROP PROCEDURE [dbo].[usp_orders]")
+	// The captured non-default settings cannot be reproduced by the
+	// engine's per-batch prerequisites: the restore refuses and the
+	// whole plan refuses before publication — a refused restore must
+	// never ship as a comment batch that drops the module.
+	_, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "restored module captured session settings the plan cannot preserve (ANSI_NULLS OFF)")
 }
 
 func TestTeardownRestoreFunction(t *testing.T) {
@@ -397,26 +387,46 @@ func TestTeardownRestoreFunction(t *testing.T) {
 
 	deltas := []sqlserver.Delta{tableDropColumnDelta("dbo", "orders")}
 
-	rendered, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
-	require.NoError(t, err)
-	restore := stepsByPhase(rendered, PhaseRestore)
-	require.Len(t, restore, 1)
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "CREATE FUNCTION dbo.fn_status")
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "SET ANSI_NULLS=OFF")
-	teardown := stepsByPhase(rendered, PhaseTeardown)
-	require.Contains(t, rendered.Steps[teardown[0]].SQL, "DROP FUNCTION [dbo].[fn_status]")
+	_, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "restored module captured session settings the plan cannot preserve (ANSI_NULLS OFF)")
 }
 
+func TestQualifiedDriftMatchingKeepsOtherSchemaDeltaPrimary(t *testing.T) {
+	// A drift delta for audit.v belongs to audit.v, not to the live dbo.v:
+	// a name-only drift lookup lets dbo.v eliminate audit.v's delta and the
+	// drift vanishes from the plan for an object it never touches.
+	snap := &engine.Snapshot{
+		Views: []engine.ViewRecord{{Schema: "dbo", Name: "v", Body: "SELECT 1"}},
+	}
+	doc := schemaDoc()
+	doc.Tables = []*desired.Table{{Name: "orders", Columns: []*desired.Column{{Name: "id", Type: "int"}}}}
+	doc.Views = []*desired.View{
+		{Schema: "dbo", Name: "v", Body: "SELECT 1"},
+		{Schema: "audit", Name: "v", Body: "SELECT 2"},
+	}
+
+	deltas := []sqlserver.Delta{
+		tableDropColumnDelta("dbo", "orders"),
+		{Object: sqlserver.ObjectRef{Schema: "audit", Name: "v", Kind: "view"}, Op: sqlserver.OpAlter, Reason: "view body drifted", SQL: "ALTER VIEW [audit].[v] AS\nSELECT 2"},
+	}
+
+	rendered, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
+	require.NoError(t, err)
+	step, primary := findPrimaryStep(rendered, "view", "v")
+	require.True(t, primary, "the audit.v drift delta survives; the live dbo.v never matches it by name")
+	require.Contains(t, step.SQL, "[audit].[v]")
+}
 func TestTeardownRestoreTrigger(t *testing.T) {
 	snap := &engine.Snapshot{
 		Triggers: []engine.TriggerRecord{
-			{Schema: "dbo", Name: "tr_orders", Kind: "dml", Body: "CREATE TRIGGER [dbo].[tr_orders] ON [dbo].[orders] FOR INSERT AS BEGIN END"},
+			{Schema: "dbo", Name: "tr_orders", Kind: "dml", ParentSchema: "dbo", ParentTable: "orders", Body: "CREATE TRIGGER [dbo].[tr_orders] ON [dbo].[orders] FOR INSERT AS BEGIN END"},
 			{Schema: "", Name: "tr_ddl", Kind: "ddl", Body: "CREATE TRIGGER tr_ddl ON DATABASE FOR CREATE_TABLE AS BEGIN END"},
 		},
 	}
 	doc := schemaDoc()
 	doc.Tables = []*desired.Table{{Name: "orders", Columns: []*desired.Column{{Name: "id", Type: "int"}}}}
-	doc.Triggers = []*desired.Trigger{{Name: "tr_orders", Body: "CREATE TRIGGER [dbo].[tr_orders] ON [dbo].[orders] FOR INSERT AS BEGIN END"}}
+	doc.Triggers = []*desired.Trigger{{Schema: "dbo", Name: "tr_orders", On: "dbo.orders", Body: "CREATE TRIGGER [dbo].[tr_orders] ON [dbo].[orders] FOR INSERT AS BEGIN END"}}
 
 	deltas := []sqlserver.Delta{tableDropColumnDelta("dbo", "orders")}
 
@@ -434,6 +444,24 @@ func TestTeardownRestoreTrigger(t *testing.T) {
 	require.Len(t, removed, 1)
 	require.Contains(t, rendered.Steps[removed[0]].SQL, "DROP TRIGGER [tr_ddl]")
 	require.NotContains(t, rendered.Steps[removed[0]].SQL, ".dbo.")
+}
+
+func TestRenderRefusesLegacyTriggerWithoutOn(t *testing.T) {
+	snap := &engine.Snapshot{
+		Triggers: []engine.TriggerRecord{
+			{Schema: "dbo", Name: "tr_orders", Kind: "dml", ParentSchema: "dbo", ParentTable: "orders", Body: "CREATE TRIGGER dbo.tr_orders ON dbo.orders FOR INSERT AS BEGIN END"},
+		},
+	}
+	doc := schemaDoc()
+	doc.Tables = []*desired.Table{{Name: "orders", Columns: []*desired.Column{{Name: "id", Type: "int"}}}}
+	doc.Triggers = []*desired.Trigger{{Schema: "dbo", Name: "tr_orders", Body: "CREATE TRIGGER dbo.tr_orders ON dbo.orders FOR INSERT AS BEGIN END"}}
+
+	deltas := []sqlserver.Delta{tableDropColumnDelta("dbo", "orders")}
+
+	_, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tr_orders")
+	require.Contains(t, err.Error(), "unknown parent")
 }
 
 func TestRemovedProcedureAndFunction(t *testing.T) {
@@ -624,7 +652,7 @@ func TestKindDriftEliminatedAndRestoredDeclaredKind(t *testing.T) {
 	restore := stepsByPhase(rendered, PhaseRestore)
 	require.Len(t, restore, 1)
 	require.Contains(t, rendered.Steps[restore[0]].SQL, "CREATE FUNCTION dbo.fn_orders")
-	require.Contains(t, rendered.Steps[restore[0]].SQL, "SET ANSI_NULLS=ON")
+	require.NotContains(t, rendered.Steps[restore[0]].SQL, "SET ANSI_NULLS", "the engine's per-batch prerequisites carry the settings, not the batch")
 }
 
 func TestTeardownOrdersDependentBeforeFunction(t *testing.T) {
@@ -740,8 +768,8 @@ func TestRestoreReasonNamesIndexesAndSettings(t *testing.T) {
 	require.Len(t, restore, 1)
 	require.Contains(t, rendered.Steps[restore[0]].Reason, "indexes re-created: ix_v_orders_status")
 
-	// A restored routine with non-default captured settings names the
-	// preservation in its reason.
+	// A restored routine with non-default captured settings refuses the
+	// whole plan, naming the lost setting.
 	snap2 := &engine.Snapshot{
 		Routines: []engine.RoutineRecord{
 			{Schema: "dbo", Name: "usp_orders", Kind: "procedure", Body: "CREATE PROCEDURE dbo.usp_orders AS BEGIN END", Settings: []string{"ANSI_NULLS=OFF"}},
@@ -751,11 +779,9 @@ func TestRestoreReasonNamesIndexesAndSettings(t *testing.T) {
 	doc2.Tables = []*desired.Table{{Name: "orders", Columns: []*desired.Column{{Name: "id", Type: "int"}}}}
 	doc2.Procedures = []*desired.Procedure{{Name: "usp_orders", Body: "CREATE PROCEDURE dbo.usp_orders AS BEGIN END"}}
 
-	rendered2, err := Render(doc2, snap2, deltas, sqlserver.SynonymResult{})
-	require.NoError(t, err)
-	restore2 := stepsByPhase(rendered2, PhaseRestore)
-	require.Len(t, restore2, 1)
-	require.Contains(t, rendered2.Steps[restore2[0]].Reason, "settings preserved: ANSI_NULLS=OFF")
+	_, err = Render(doc2, snap2, deltas, sqlserver.SynonymResult{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "restored module captured session settings the plan cannot preserve (ANSI_NULLS OFF)")
 }
 
 func TestTriggerKindDriftRestoredDeclaredKind(t *testing.T) {
@@ -773,7 +799,7 @@ func TestTriggerKindDriftRestoredDeclaredKind(t *testing.T) {
 
 	deltas := []sqlserver.Delta{
 		tableDropColumnDelta("dbo", "orders"),
-		{Object: sqlserver.ObjectRef{Schema: "dbo", Name: "tr_orders", Kind: "ddl_trigger"}, Op: sqlserver.OpDropRecreate, Reason: "kind drifted", SQL: "DROP TRIGGER [dbo].[tr_orders];\nCREATE TRIGGER tr_orders ON DATABASE FOR CREATE_TABLE AS BEGIN END"},
+		{Object: sqlserver.ObjectRef{Schema: "", Name: "tr_orders", Kind: "ddl_trigger"}, Op: sqlserver.OpDropRecreate, Reason: "kind drifted", SQL: "DROP TRIGGER [dbo].[tr_orders];\nCREATE TRIGGER tr_orders ON DATABASE FOR CREATE_TABLE AS BEGIN END"},
 	}
 
 	rendered, err := Render(doc, snap, deltas, sqlserver.SynonymResult{})

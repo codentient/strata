@@ -36,10 +36,10 @@ func sampleSnapshot() *Snapshot {
 			{Schema: "staging", Table: "users", Name: "PK_users", Kind: "primary key", Enabled: false, Untrusted: true, Columns: []string{"id"}},
 		},
 		Types: []TypeRecord{
-			{Schema: "dbo", Name: "money_usd", Base: "decimal(19,4)"},
-			{Schema: "dbo", Name: "email", Base: "varchar(320)"},
-			{Schema: "staging", Name: "money_usd", Base: "decimal(19,4)"},
-			{Schema: "staging", Name: "bignum", Base: "bigint"},
+			{Schema: "dbo", Name: "money_usd", Base: "decimal(19,4)", MaxLength: 9, Precision: 19, Scale: 4, Nullable: false},
+			{Schema: "dbo", Name: "email", Base: "varchar(320)", MaxLength: 320, Nullable: true},
+			{Schema: "staging", Name: "money_usd", Base: "decimal(19,4)", MaxLength: 9, Precision: 19, Scale: 4, Nullable: false},
+			{Schema: "staging", Name: "bignum", Base: "bigint", MaxLength: 8, Precision: 19, Nullable: true},
 		},
 		Sequences: []SequenceRecord{
 			{Schema: "dbo", Name: "seq_users", Start: 1, Increment: 1, Min: 1, Max: 10, Cycle: true, OwnerSchema: "dbo", DataType: "int"},
@@ -61,9 +61,9 @@ func sampleSnapshot() *Snapshot {
 			{Schema: "staging", Name: "usp_Staging", Kind: "procedure", Body: "CREATE PROCEDURE staging.usp_Staging AS BEGIN END"},
 		},
 		Triggers: []TriggerRecord{
-			{Schema: "dbo", Name: "trg_users", Kind: "dml", Body: "CREATE TRIGGER dbo.trg_users ON dbo.users AFTER INSERT AS BEGIN END"},
-			{Schema: "dbo", Name: "trg_ddl", Kind: "ddl", Body: "CREATE TRIGGER dbo.trg_ddl ON DATABASE FOR DDL_TABLE_EVENTS AS BEGIN END"},
-			{Schema: "staging", Name: "trg_users", Kind: "dml", Body: "CREATE TRIGGER staging.trg_users ON staging.users AFTER INSERT AS BEGIN END"},
+			{Schema: "dbo", Name: "trg_users", Kind: "dml", ParentSchema: "dbo", ParentTable: "users", Body: "CREATE TRIGGER dbo.trg_users ON dbo.users AFTER INSERT AS BEGIN END"},
+			{Schema: "", Name: "trg_ddl", Kind: "ddl", Body: "CREATE TRIGGER trg_ddl ON DATABASE FOR DDL_TABLE_EVENTS AS BEGIN END"},
+			{Schema: "staging", Name: "trg_users", Kind: "dml", ParentSchema: "staging", ParentTable: "users", Body: "CREATE TRIGGER staging.trg_users ON staging.users AFTER INSERT AS BEGIN END"},
 		},
 		PartitionFunctions: []PartitionFunctionRecord{
 			{Schema: "dbo", Name: "pf_users", Definition: "RANGE LEFT FOR VALUES (5)"},
@@ -120,6 +120,83 @@ func TestComputeHashIsSensitiveAcrossFieldKinds(t *testing.T) {
 	tampered = sampleSnapshot()
 	tampered.Schemas = nil
 	assert.NotEqual(t, base, ComputeHash(tampered), "section loss must be covered")
+
+	// The fidelity facts the schema-fidelity change added: a filtered
+	// index's predicate and key directions, a sequence's issued allocation
+	// state, and a routine's captured settings and signature.
+	tampered = sampleSnapshot()
+	tampered.Indexes[1].FilterExpression = "[active] = 1"
+	assert.NotEqual(t, base, ComputeHash(tampered), "index filter fact must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Indexes[1].KeyDirections = []string{"asc"}
+	assert.NotEqual(t, base, ComputeHash(tampered), "index key directions must be covered")
+
+	tampered = sampleSnapshot()
+	issued := int64(7)
+	tampered.Sequences[0].CurrentValue = &issued
+	assert.NotEqual(t, base, ComputeHash(tampered), "sequence allocation state must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Routines[0].Settings = []string{"ANSI_NULLS=OFF"}
+	assert.NotEqual(t, base, ComputeHash(tampered), "routine settings must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Routines[0].Signed = true
+	assert.NotEqual(t, base, ComputeHash(tampered), "routine signature must be covered")
+}
+
+// TestComputeHashCoversTypeAliasFacts pins that an alias definition's
+// facts — the underlying base and its size, precision, scale, and
+// nullability — are part of the canonical snapshot hash.
+func TestComputeHashCoversTypeAliasFacts(t *testing.T) {
+	base := ComputeHash(sampleSnapshot())
+
+	tampered := sampleSnapshot()
+	tampered.Types[0].Base = "varchar(50)"
+	assert.NotEqual(t, base, ComputeHash(tampered), "the underlying base must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Types[0].MaxLength = 10
+	assert.NotEqual(t, base, ComputeHash(tampered), "size must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Types[0].Precision = 18
+	assert.NotEqual(t, base, ComputeHash(tampered), "precision must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Types[0].Scale = 3
+	assert.NotEqual(t, base, ComputeHash(tampered), "scale must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Types[0].Nullable = true
+	assert.NotEqual(t, base, ComputeHash(tampered), "nullability must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Types[2].Schema = "dbo"
+	tampered.Types[2].Name = "swap"
+	assert.NotEqual(t, base, ComputeHash(tampered), "an alias record's identity must be covered")
+}
+
+// TestComputeHashCoversTriggerParent pins that a DML trigger's
+// catalog-attested parent identity is part of the canonical snapshot hash:
+// a same-name, same-kind, same-body trigger with a different parent — or
+// with no parent at all — hashes differently.
+func TestComputeHashCoversTriggerParent(t *testing.T) {
+	base := ComputeHash(sampleSnapshot())
+
+	tampered := sampleSnapshot()
+	tampered.Triggers[0].ParentTable = "orgs"
+	assert.NotEqual(t, base, ComputeHash(tampered), "the parent table must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Triggers[0].ParentSchema = "staging"
+	assert.NotEqual(t, base, ComputeHash(tampered), "the parent schema must be covered")
+
+	tampered = sampleSnapshot()
+	tampered.Triggers[0].ParentTable = ""
+	tampered.Triggers[0].ParentSchema = ""
+	assert.NotEqual(t, base, ComputeHash(tampered), "an unattested parent must not hash as the attested one")
 }
 
 func TestComputeHashCoversTheTarget(t *testing.T) {

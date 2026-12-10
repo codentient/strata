@@ -74,12 +74,31 @@ const envDSNVar = "STRATA_MSSQL_DSN"
 // already bounded by the snapshot's 30s bound via the derived context.
 const connectBound = 10 * time.Second
 
-// userSchemaFilter excludes the fixed system schemas (sys, guest,
-// INFORMATION_SCHEMA) and the fixed-role schemas from the user-object sections.
-// The fixed-role schema set is a finite, documented list — the filter is
-// exact-name, so a user-created schema whose name starts with "db_" (e.g.
-// db_analytics) is kept, not silently excluded.
-const userSchemaFilter = `s.name NOT IN ('sys','guest','INFORMATION_SCHEMA','db_accessadmin','db_backupoperator','db_datareader','db_datawriter','db_ddladmin','db_denydatareader','db_denydatawriter','db_owner','db_securityadmin')`
+// userSchemaNames are the fixed system schemas (sys, guest,
+// INFORMATION_SCHEMA) and the fixed-role schemas excluded from the
+// user-object sections. The fixed-role schema set is a finite, documented
+// list — the filter is exact-name, so a user-created schema whose name
+// starts with "db_" (e.g. db_analytics) is kept, not silently excluded.
+var userSchemaNames = []string{
+	"sys", "guest", "INFORMATION_SCHEMA",
+	"db_accessadmin", "db_backupoperator", "db_datareader", "db_datawriter",
+	"db_ddladmin", "db_denydatareader", "db_denydatawriter", "db_owner",
+	"db_securityadmin",
+}
+
+// userSchemaFilterFor renders the exact-name exclusion predicate over
+// userSchemaNames for one schema-name column expression.
+func userSchemaFilterFor(column string) string {
+	quoted := make([]string, len(userSchemaNames))
+	for i, n := range userSchemaNames {
+		quoted[i] = "'" + n + "'"
+	}
+	return fmt.Sprintf("%s NOT IN (%s)", column, strings.Join(quoted, ","))
+}
+
+// userSchemaFilter is userSchemaFilterFor for the s.name schema alias the
+// user-object sections query with.
+var userSchemaFilter = userSchemaFilterFor("s.name")
 
 // liveSQL is the go-mssqldb-backed Live seam. The engine is stateless: each
 // call opens and closes its own connection, and the CLI is one short-lived
@@ -168,6 +187,80 @@ func columnTypeString(typeName string, maxLength, precision, scale int) string {
 	default:
 		return typeName
 	}
+}
+
+// ReadMetadataVisibility attests whether the current login can establish
+// complete metadata visibility for the connected database. It is true when the
+// login is a server sysadmin, a member of the database's db_owner role, or
+// holds database-level VIEW DEFINITION — and, unless the login is sysadmin or
+// db_owner, no object- or schema-level VIEW DEFINITION DENY applies to it.
+//
+// The broad-visibility predicate leaves the catalog views unfiltered except
+// under object- or schema-level DENYs: a VIEW DEFINITION DENY granted to the
+// login, to any role it belongs to (nested membership included), or to PUBLIC
+// silently removes rows from the catalog views even when the predicate
+// passes — a filtered catalog, never a claim of an empty database. Those
+// grantees are exhaustively enumerable relationally, so a SQL-authenticated
+// session refuses on exactly those.
+//
+// A Windows-authenticated session additionally aggregates denials held by its
+// Windows groups through the connection token — a path sys.database_role_members
+// never records — so for such sessions any object- or schema-level VIEW
+// DEFINITION DENY in the database refuses the attestation; over-refusal is the
+// safe direction. sysadmin and db_owner are exempt: server-level checks and
+// database-wide ownership keep their reads unfiltered under such DENYs
+// (verified live). False means the catalog may be filtered and a snapshot
+// built from it cannot be trusted to be complete.
+func (l *liveSQL) ReadMetadataVisibility(ctx context.Context) (bool, error) {
+	db, err := l.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+
+	var complete, denyFiltered int
+	err = db.QueryRowContext(ctx, `
+WITH principal_roles AS (
+    SELECT role_principal_id
+    FROM sys.database_role_members
+    WHERE member_principal_id = DATABASE_PRINCIPAL_ID()
+    UNION ALL
+    SELECT rm.role_principal_id
+    FROM sys.database_role_members rm
+    JOIN principal_roles pr ON rm.member_principal_id = pr.role_principal_id
+)
+SELECT CASE WHEN
+        IS_SRVROLEMEMBER('sysadmin') = 1
+     OR IS_MEMBER('db_owner') = 1
+     OR HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+THEN 1 ELSE 0 END,
+       CASE WHEN IS_SRVROLEMEMBER('sysadmin') = 1
+              OR IS_MEMBER('db_owner') = 1
+            THEN 0
+            WHEN EXISTS (SELECT 1 FROM sys.server_principals sp
+                         WHERE sp.sid = SUSER_SID() AND sp.type IN ('G', 'U'))
+                 AND EXISTS (SELECT 1
+                             FROM sys.database_permissions dp
+                             WHERE dp.state = 'D'
+                               AND dp.permission_name = 'VIEW DEFINITION'
+                               AND dp.major_id <> 0)
+            THEN 1
+            WHEN EXISTS (
+                 SELECT 1
+                 FROM sys.database_permissions dp
+                 WHERE dp.state = 'D'
+                   AND dp.permission_name = 'VIEW DEFINITION'
+                   AND dp.major_id <> 0
+                   AND (dp.grantee_principal_id = DATABASE_PRINCIPAL_ID()
+                        OR dp.grantee_principal_id IN (SELECT role_principal_id FROM principal_roles)
+                        OR dp.grantee_principal_id = (SELECT principal_id
+                                                       FROM sys.database_principals
+                                                       WHERE name = 'public')))
+            THEN 1 ELSE 0 END`).Scan(&complete, &denyFiltered)
+	if err != nil {
+		return false, err
+	}
+	return complete == 1 && denyFiltered == 0, nil
 }
 
 // --- sections: 1-3 ────────────────────────────────────────────────────────────
@@ -354,7 +447,10 @@ SELECT s.name AS schema_name,
        ic.is_descending_key AS is_descending_key,
        ic.is_included_column AS is_included_column
 FROM sys.indexes i
-JOIN sys.tables t ON t.object_id = i.object_id
+-- User tables and views both carry indexes; view indexes enter the
+-- snapshot under the view's name so the procedural comparison can carry
+-- omitted facts or refuse on a view-index rebuild.
+JOIN sys.objects t ON t.object_id = i.object_id AND t.type IN ('U', 'V')
 JOIN sys.schemas s ON s.schema_id = t.schema_id
 JOIN sys.index_columns ic ON ic.index_id = i.index_id AND ic.object_id = i.object_id
 JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
@@ -656,10 +752,25 @@ func (l *liveSQL) ReadTypes(ctx context.Context) ([]engine.TypeRecord, error) {
 	}
 	defer db.Close()
 
+	// The alias's base is its underlying system type — type_name of the
+	// system_type_id, never of the alias's own user_type_id, which would
+	// report every alias as its own name. The alias row carries the
+	// definition's size, precision, scale, and nullability. An
+	// assembly-backed row (a CLR user-defined type) attests no system base:
+	// its system_type_id is the 240 assembly marker, for which type_name is
+	// NULL, and id 0 renders the "void type" garbage — so the base comes
+	// back empty (unattested), never a hard scan failure or a fabricated
+	// name. The refusal or skip for such a kind is the completeness
+	// layer's decision, made on the attested facts.
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
        t.name AS type_name,
-       type_name(t.user_type_id) AS base_type
+       CASE WHEN t.is_assembly_type = 1 THEN ''
+            ELSE COALESCE(type_name(t.system_type_id), '') END AS base_type,
+       t.max_length AS max_length,
+       t.precision AS precision,
+       t.scale AS scale,
+       CONVERT(bit, t.is_nullable) AS is_nullable
 FROM sys.types t
 JOIN sys.schemas s ON s.schema_id = t.schema_id
 WHERE t.is_user_defined = 1
@@ -673,13 +784,19 @@ ORDER BY s.name, t.name`)
 	var out []engine.TypeRecord
 	for rows.Next() {
 		var schemaName, typeName, baseType string
-		if err := rows.Scan(&schemaName, &typeName, &baseType); err != nil {
+		var maxLength, precision, scale int
+		var isNullable bool
+		if err := rows.Scan(&schemaName, &typeName, &baseType, &maxLength, &precision, &scale, &isNullable); err != nil {
 			return nil, err
 		}
 		out = append(out, engine.TypeRecord{
-			Schema: schemaName,
-			Name:   typeName,
-			Base:   baseType,
+			Schema:    schemaName,
+			Name:      typeName,
+			Base:      columnTypeString(baseType, maxLength, precision, scale),
+			MaxLength: maxLength,
+			Precision: precision,
+			Scale:     scale,
+			Nullable:  isNullable,
 		})
 	}
 	return out, rows.Err()
@@ -692,6 +809,9 @@ func (l *liveSQL) ReadSequences(ctx context.Context) ([]engine.SequenceRecord, e
 	}
 	defer db.Close()
 
+	// The data type is the sequence's full definition: the parameterized
+	// form the catalog's precision and scale render, so a declared
+	// decimal(19,0) compares against the same canonical spelling.
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
        q.name AS sequence_name,
@@ -700,7 +820,10 @@ SELECT s.name AS schema_name,
        q.minimum_value AS minimum_value,
        q.maximum_value AS maximum_value,
        q.is_cycling AS is_cycling,
-       type_name(q.system_type_id) AS data_type
+       type_name(q.system_type_id) AS data_type,
+       q.precision AS precision,
+       q.scale AS scale,
+       q.current_value AS current_value
 FROM sys.sequences q
 JOIN sys.schemas s ON s.schema_id = q.schema_id
 WHERE `+userSchemaFilter+`
@@ -713,20 +836,28 @@ ORDER BY s.name, q.name`)
 	for rows.Next() {
 		var schemaName, name, dataType string
 		var start, increment, minimum, maximum int64
+		var precision, scale int
 		var isCycling bool
-		if err := rows.Scan(&schemaName, &name, &start, &increment, &minimum, &maximum, &isCycling, &dataType); err != nil {
+		var currentValue sql.NullInt64
+		if err := rows.Scan(&schemaName, &name, &start, &increment, &minimum, &maximum, &isCycling, &dataType, &precision, &scale, &currentValue); err != nil {
 			return nil, err
 		}
+		var issued *int64
+		if currentValue.Valid {
+			v := currentValue.Int64
+			issued = &v
+		}
 		out = append(out, engine.SequenceRecord{
-			Schema:      schemaName,
-			Name:        name,
-			Start:       start,
-			Increment:   increment,
-			Min:         minimum,
-			Max:         maximum,
-			Cycle:       isCycling,
-			OwnerSchema: schemaName,
-			DataType:    dataType,
+			Schema:       schemaName,
+			Name:         name,
+			Start:        start,
+			Increment:    increment,
+			Min:          minimum,
+			Max:          maximum,
+			Cycle:        isCycling,
+			OwnerSchema:  schemaName,
+			DataType:     columnTypeString(dataType, 0, precision, scale),
+			CurrentValue: issued,
 		})
 	}
 	return out, rows.Err()
@@ -792,14 +923,20 @@ ORDER BY s.name, v.name`)
 	byKey := map[viewKey]*engine.ViewRecord{}
 	var order []viewKey
 	for rows.Next() {
-		var schemaName, name, body string
+		var schemaName, name string
+		var body sql.NullString
 		if err := rows.Scan(&schemaName, &name, &body); err != nil {
 			return nil, err
+		}
+		// An encrypted or permission-hidden view attests no body. Refuse by
+		// name rather than record an empty body or crash on the NULL scan.
+		if !body.Valid {
+			return nil, fmt.Errorf("view %s.%s: definition not readable — the object is encrypted or the login lacks metadata visibility", schemaName, name)
 		}
 		k := viewKey{schemaName, name}
 		rec, ok := byKey[k]
 		if !ok {
-			rec = &engine.ViewRecord{Schema: schemaName, Name: name, Body: body}
+			rec = &engine.ViewRecord{Schema: schemaName, Name: name, Body: stripViewHeader(body.String)}
 			byKey[k] = rec
 			order = append(order, k)
 		}
@@ -842,6 +979,159 @@ ORDER BY s.name, t.name, i.name`)
 	return out, nil
 }
 
+// stripViewHeader reduces a stored view definition to its body — the text
+// after the header's AS keyword. SQL Server stores the definition verbatim,
+// CREATE/ALTER VIEW header included, while a declared body is the post-AS
+// text; folding like with like keeps an aligned view from reporting drift.
+// A definition that does not open with a view header is returned unchanged.
+func stripViewHeader(def string) string {
+	i := 0
+	// skip advances past whitespace and comments: SQL Server stores the
+	// definition verbatim, so a header may carry -- or block comments.
+	skip := func() {
+		for i < len(def) {
+			switch {
+			case def[i] == ' ' || def[i] == '\t' || def[i] == '\r' || def[i] == '\n':
+				i++
+			case def[i] == '-' && i+1 < len(def) && def[i+1] == '-':
+				for i < len(def) && def[i] != '\n' {
+					i++
+				}
+			case def[i] == '/' && i+1 < len(def) && def[i+1] == '*':
+				i = skipBlockComment(def, i)
+			default:
+				return
+			}
+		}
+	}
+	word := func() string {
+		s := i
+		for i < len(def) && isViewHeaderByte(def[i]) {
+			i++
+		}
+		return def[s:i]
+	}
+	peek := func() string {
+		j := i
+		for j < len(def) && isViewHeaderByte(def[j]) {
+			j++
+		}
+		return def[i:j]
+	}
+	skip()
+	switch strings.ToUpper(word()) {
+	case "CREATE":
+		skip()
+		if strings.EqualFold(peek(), "OR") {
+			word()
+			skip()
+			word() // ALTER
+		}
+	case "ALTER":
+	default:
+		return def
+	}
+	skip()
+	if !strings.EqualFold(word(), "VIEW") {
+		return def
+	}
+	skip()
+	for i < len(def) {
+		// The view name: bracketed or quoted segments (which may contain
+		// spaces) and plain identifier bytes separated by dots.
+		if def[i] == '[' || def[i] == '"' {
+			quote := byte(']')
+			if def[i] == '"' {
+				quote = '"'
+			}
+			i++
+			for i < len(def) && def[i] != quote {
+				i++
+			}
+			if i < len(def) {
+				i++
+			}
+			continue
+		}
+		if !isViewHeaderByte(def[i]) {
+			break
+		}
+		i++
+	}
+	skip()
+	if i < len(def) && def[i] == '(' {
+		depth := 0 // an explicit column list; comments inside do not count
+		for i < len(def) {
+			if def[i] == '-' && i+1 < len(def) && def[i+1] == '-' {
+				for i < len(def) && def[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if def[i] == '/' && i+1 < len(def) && def[i+1] == '*' {
+				i = skipBlockComment(def, i)
+			}
+			if def[i] == '(' {
+				depth++
+			} else if def[i] == ')' {
+				depth--
+			}
+			i++
+			if depth == 0 {
+				break
+			}
+		}
+		skip()
+	}
+	for strings.EqualFold(peek(), "WITH") {
+		word()
+		for i < len(def) && !strings.EqualFold(peek(), "AS") {
+			if isViewHeaderByte(def[i]) {
+				word()
+			} else {
+				i++ // option punctuation
+			}
+		}
+		skip()
+	}
+	skip()
+	if !strings.EqualFold(peek(), "AS") {
+		return def
+	}
+	i += len("AS")
+	return def[i:]
+}
+
+// skipBlockComment returns the offset just past a block comment starting at
+// text[i:i+2] == "/*". SQL Server nests block comments, so the scan counts
+// nesting depth; an unterminated comment consumes the rest of the input.
+func skipBlockComment(text string, i int) int {
+	depth := 1
+	i += 2
+	for i < len(text) && depth > 0 {
+		switch {
+		case text[i] == '/' && i+1 < len(text) && text[i+1] == '*':
+			depth++
+			i += 2
+		case text[i] == '*' && i+1 < len(text) && text[i+1] == '/':
+			depth--
+			i += 2
+		default:
+			i++
+		}
+	}
+	return i
+}
+func isViewHeaderByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case c == '_', c == '@', c == '#', c == '.', c == '[', c == ']':
+		return true
+	}
+	return false
+}
+
 func (l *liveSQL) ReadRoutines(ctx context.Context) ([]engine.RoutineRecord, error) {
 	db, err := l.open(ctx)
 	if err != nil {
@@ -877,13 +1167,19 @@ ORDER BY s.name, o.name`)
 	metaByID := map[int]*routineMeta{}
 	metaOrder := []int{}
 	for rows.Next() {
-		var schemaName, name, typeDesc, body string
+		var schemaName, name, typeDesc string
+		var body sql.NullString
 		var usesQuotedIdentifier, usesAnsiNulls bool
 		var objectID int
 		if err := rows.Scan(&schemaName, &objectID, &name, &typeDesc, &body, &usesQuotedIdentifier, &usesAnsiNulls); err != nil {
 			return nil, err
 		}
-		metaByID[objectID] = &routineMeta{schemaName, name, typeDesc, body, usesQuotedIdentifier, usesAnsiNulls, objectID}
+		// An encrypted or permission-hidden module attests no body. Refuse by
+		// name rather than record an empty body or crash on the NULL scan.
+		if !body.Valid {
+			return nil, fmt.Errorf("%s.%s: module definition not readable — the object is encrypted or the login lacks metadata visibility", schemaName, name)
+		}
+		metaByID[objectID] = &routineMeta{schemaName, name, typeDesc, body.String, usesQuotedIdentifier, usesAnsiNulls, objectID}
 		metaOrder = append(metaOrder, objectID)
 		objectIDs = append(objectIDs, objectID)
 	}
@@ -999,18 +1295,28 @@ func (l *liveSQL) ReadTriggers(ctx context.Context) ([]engine.TriggerRecord, err
 	}
 	defer db.Close()
 
+	// A DML trigger's parent is a table or a view — both joins are needed
+	// to attest the parent identity. The schema filter follows the
+	// resolvable parent, so a trigger on a system-schema object is never
+	// reported while its object is not.
 	rows, err := db.QueryContext(ctx, `
 SELECT tr.parent_class_desc AS parent_class_desc,
        tr.name AS trigger_name,
        m.definition AS body,
-       t.name AS parent_table,
-       s.name AS parent_schema
+       COALESCE(t.name, v.name) AS parent_name,
+       COALESCE(st.name, sv.name) AS parent_schema
 FROM sys.triggers tr
 JOIN sys.sql_modules m ON m.object_id = tr.object_id
 LEFT JOIN sys.tables t ON t.object_id = tr.parent_id
-LEFT JOIN sys.schemas s ON s.schema_id = t.schema_id
+LEFT JOIN sys.views v ON v.object_id = tr.parent_id
+LEFT JOIN sys.schemas st ON st.schema_id = t.schema_id
+LEFT JOIN sys.schemas sv ON sv.schema_id = v.schema_id
 WHERE tr.is_ms_shipped = 0
-  AND (t.object_id IS NULL OR (t.parent_object_id IN (0, NULL) AND t.is_ms_shipped = 0 AND `+userSchemaFilter+`))
+  AND (
+       (st.name IS NULL AND sv.name IS NULL)
+    OR (t.object_id IS NOT NULL AND t.parent_object_id IN (0, NULL) AND t.is_ms_shipped = 0 AND `+userSchemaFilterFor("st.name")+`)
+    OR (v.object_id IS NOT NULL AND v.is_ms_shipped = 0 AND `+userSchemaFilterFor("sv.name")+`)
+  )
 ORDER BY tr.parent_class_desc, tr.name`)
 	if err != nil {
 		return nil, err
@@ -1018,31 +1324,44 @@ ORDER BY tr.parent_class_desc, tr.name`)
 	defer rows.Close()
 	var out []engine.TriggerRecord
 	for rows.Next() {
-		var parentClassDesc, name, body string
-		var parentTable, parentSchema sql.NullString
-		if err := rows.Scan(&parentClassDesc, &name, &body, &parentTable, &parentSchema); err != nil {
+		var parentClassDesc, name string
+		var body sql.NullString
+		var parentName, parentSchema sql.NullString
+		if err := rows.Scan(&parentClassDesc, &name, &body, &parentName, &parentSchema); err != nil {
 			return nil, err
 		}
 		// Only two parent classes are supported: DATABASE (a database-scoped
-		// DDL trigger) and anything object-or-column-scoped (a DML trigger).
-		// A server-scoped trigger (class "SERVER") or any other unattested
+		// DDL trigger) and OBJECT_OR_COLUMN (a DML trigger on a table or
+		// view). A server-scoped trigger (class "SERVER") or any other unattested
 		// class is not a supported v0.1 object — excluded honestly rather
 		// than recorded as a DML trigger.
 		if !strings.EqualFold(parentClassDesc, "DATABASE") && !strings.EqualFold(parentClassDesc, "OBJECT_OR_COLUMN") {
 			continue
 		}
-		kind := "dml"
-		schema := parentSchema.String
-		if strings.EqualFold(parentClassDesc, "DATABASE") {
-			kind = "ddl"
-			schema = ""
+		// An encrypted or permission-hidden trigger attests no body. Refuse by
+		// name rather than record an empty body or crash on the NULL scan.
+		if !body.Valid {
+			return nil, fmt.Errorf("trigger %s: definition not readable — the object is encrypted or the login lacks metadata visibility", name)
 		}
-		out = append(out, engine.TriggerRecord{
-			Schema: schema,
-			Name:   name,
-			Kind:   kind,
-			Body:   body,
-		})
+		rec := engine.TriggerRecord{
+			Name: name,
+			Kind: "dml",
+			Body: body.String,
+		}
+		if strings.EqualFold(parentClassDesc, "DATABASE") {
+			// Database-scoped: no parent object, and never the default
+			// schema as an owner.
+			rec.Kind = "ddl"
+		} else {
+			// The catalog parent — schema and table or view — is the
+			// DML trigger's identity anchor. An unresolvable parent
+			// leaves both empty: incomplete metadata for the caller to
+			// refuse, never a silent default.
+			rec.Schema = parentSchema.String
+			rec.ParentSchema = parentSchema.String
+			rec.ParentTable = parentName.String
+		}
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }
@@ -1363,6 +1682,19 @@ func (l *liveSQL) ExecuteBatch(ctx context.Context, batch string) (engine.BatchC
 			return engine.BatchUnknown, fmt.Errorf("batch execution: %w", ctx.Err())
 		}
 		return engine.BatchNone, fmt.Errorf("batch execution: begin transaction: %w", err)
+	}
+	// Session prerequisites run inside the batch's own transaction, before
+	// its statements: CREATE VIEW / CREATE PROCEDURE batches must start with
+	// their statement, and indexed views need the full settings set. A
+	// failed prerequisite means nothing of the batch ran — rollback and an
+	// honest BatchNone.
+	if _, err := tx.ExecContext(ctx, sessionPrerequisites); err != nil {
+		if ctx.Err() != nil {
+			_ = tx.Rollback()
+			return engine.BatchUnknown, fmt.Errorf("batch execution: %w", ctx.Err())
+		}
+		_ = tx.Rollback()
+		return engine.BatchNone, fmt.Errorf("batch execution: session prerequisites: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, batch); err != nil {
 		if ctx.Err() != nil {

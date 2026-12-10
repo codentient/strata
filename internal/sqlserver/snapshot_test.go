@@ -34,6 +34,11 @@ type fakeLive struct {
 	// kind must come back in the error.
 	errorKind string
 	errorMsg  error
+
+	// visibilityIncomplete, when set, makes the visibility attestation report
+	// the login's catalog as filtered — the snapshot read must refuse rather
+	// than treat the partial view as complete.
+	visibilityIncomplete bool
 }
 
 func (f *fakeLive) read(kind string) error {
@@ -120,6 +125,13 @@ func (f *fakeLive) ReadPartitionSchemes(ctx context.Context) ([]engine.Partition
 		return nil, err
 	}
 	return f.partitionSchemes, nil
+}
+
+func (f *fakeLive) ReadMetadataVisibility(ctx context.Context) (bool, error) {
+	if err := f.read("metadata visibility"); err != nil {
+		return false, err
+	}
+	return !f.visibilityIncomplete, nil
 }
 
 func validFake() *fakeLive {
@@ -505,6 +517,72 @@ func TestReadSnapshotAdapterCanceledIsCancelled(t *testing.T) {
 	assert.Nil(t, snap)
 	assert.Contains(t, err.Error(), "cancelled")
 	assert.Contains(t, err.Error(), "types")
+}
+
+func TestReadSnapshotMetadataVisibilityNotAttestedIsRejected(t *testing.T) {
+	// A login whose catalog is filtered — no VIEW DEFINITION, not db_owner, not
+	// sysadmin — must be refused rather than handed a snapshot built from a
+	// partial view that can masquerade as an empty database.
+	f := validFake()
+	f.visibilityIncomplete = true
+	snap, err := ReadSnapshot(context.Background(), "localhost", f)
+	require.Error(t, err)
+	assert.Nil(t, snap)
+	assert.Contains(t, err.Error(), "metadata visibility")
+	assert.Contains(t, err.Error(), "VIEW DEFINITION")
+}
+
+func TestReadSnapshotMetadataVisibilityReadErrorIsNamed(t *testing.T) {
+	// A failure of the attestation itself is a named error, never a silent pass.
+	f := validFake()
+	f.errorKind = "metadata visibility"
+	f.errorMsg = fmt.Errorf("connection reset during handshake")
+	snap, err := ReadSnapshot(context.Background(), "localhost", f)
+	require.Error(t, err)
+	assert.Nil(t, snap)
+	assert.Contains(t, err.Error(), "metadata visibility")
+}
+
+func TestReadSnapshotCompletenessUnverifiableTypeBase(t *testing.T) {
+	// A type whose underlying base cannot be read is an unverifiable kind: the
+	// snapshot refuses by name rather than silently skipping it.
+	f := validFake()
+	f.types = []engine.TypeRecord{{Schema: "dbo", Name: "clr_type", Base: ""}}
+	snap, err := ReadSnapshot(context.Background(), "localhost", f)
+	require.Error(t, err)
+	assert.Nil(t, snap)
+	assert.Contains(t, err.Error(), "dbo.clr_type")
+	assert.Contains(t, err.Error(), "base type not readable")
+}
+
+// slowVisibilityLive outlasts the snapshot bound during the visibility
+// attestation — a pathologically slow adapter that ignores the context, so the
+// gate's bound, not the adapter, ends the read.
+type slowVisibilityLive struct {
+	fakeLive
+}
+
+func (f *slowVisibilityLive) ReadMetadataVisibility(ctx context.Context) (bool, error) {
+	time.Sleep(50 * time.Millisecond)
+	return true, nil
+}
+
+func TestReadSnapshotVisibilityBoundIsStalled(t *testing.T) {
+	f := &slowVisibilityLive{fakeLive: *validFake()}
+	snap, err := readSnapshot(context.Background(), "localhost", f, 5*time.Millisecond)
+	require.Error(t, err)
+	assert.Nil(t, snap)
+	assert.Contains(t, err.Error(), "stalled read")
+	assert.Contains(t, err.Error(), "metadata visibility")
+}
+
+func TestReadMetadataVisibilityOpenErrorIsNamed(t *testing.T) {
+	// An empty connection string fails closed at the gate with a named error,
+	// never a silent "no visibility" attestation.
+	t.Setenv("STRATA_MSSQL_DSN", "")
+	_, err := (&liveSQL{}).ReadMetadataVisibility(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no connection string")
 }
 
 func TestReadSnapshotTemporalTableUnresolvableHistoryTableIsIncomplete(t *testing.T) {

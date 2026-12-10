@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"strata/internal/desired"
 	"strata/internal/engine"
 	"strata/internal/publish"
+	"strata/internal/sqlserver"
 )
 
 // statusValidFile declares schema dbo and the users table with one
@@ -225,7 +227,7 @@ synonym "LegacyView" {
 		Schemas:  []engine.SchemaRecord{{Name: "dbo"}},
 		Tables:   []engine.TableRecord{{Schema: "dbo", Name: "users"}},
 		Columns:  []engine.ColumnRecord{{Schema: "dbo", Table: "users", Name: "id", Type: "int", Nullable: true}},
-		Synonyms: []engine.SynonymRecord{{Schema: "dbo", Name: "LegacyView", BaseSchema: "dbo", BaseObject: "users", TargetForm: "three-part"}},
+		Synonyms: []engine.SynonymRecord{{Schema: "audit", Name: "LegacyView", BaseSchema: "dbo", BaseObject: "users", TargetForm: "three-part"}},
 	}
 	snap.Hash = engine.ComputeHash(snap)
 	eng := &fakeEngine{name: "SQL Server", snapshot: snap}
@@ -234,7 +236,8 @@ synonym "LegacyView" {
 	code, out, errOut := statusIn(t, dir, "localhost")
 	assert.Equal(t, 2, code)
 	assert.Empty(t, errOut)
-	assert.Contains(t, out, "blocked: synonym [dbo].[LegacyView]")
+	assert.Contains(t, out, "blocked: synonym [audit].[LegacyView]", "the blocker names the live synonym's own schema")
+	assert.NotContains(t, out, "extra:", "the blocked synonym is named once, as blocked, never as extra")
 	assert.Contains(t, out, "three-part")
 }
 
@@ -378,6 +381,10 @@ func (blockingEngine) Snapshot(context.Context, string) (*engine.Snapshot, error
 
 func (blockingEngine) ExecuteBatch(context.Context, string, string) (engine.BatchCommit, error) {
 	return engine.BatchConfirmed, nil
+}
+
+func (blockingEngine) Compare(*desired.Document, *engine.Snapshot) engine.Comparison {
+	return engine.Comparison{}
 }
 
 func TestStatusStalledLiveReadReportsNoDrift(t *testing.T) {
@@ -1168,4 +1175,170 @@ BODY_END
 	assert.Equal(t, 2, code, "unexpected output: %s\n%s", out, errOut)
 	assert.Empty(t, errOut)
 	assert.Contains(t, out, "extra: index [dbo].[active_users].[ix_active_users]")
+}
+
+func TestStatusNamesakeInOtherSchemaIsNotConfused(t *testing.T) {
+	// dbo.events matches its declaration; audit.events drifts in one
+	// column type. Status names audit.events and never dbo.events: the
+	// qualified identity keeps the same-name objects apart.
+	dir := t.TempDir()
+	writeFile(t, dir, `default_schema = "dbo"
+
+schema "dbo" {}
+schema "audit" {}
+
+table "events" {
+  schema = "dbo"
+  column "id" {
+    type = "int"
+  }
+}
+
+table "events" {
+  schema = "audit"
+  column "id" {
+    type = "int"
+  }
+}
+`)
+	snap := &engine.Snapshot{
+		Schemas: []engine.SchemaRecord{{Name: "dbo"}, {Name: "audit"}},
+		Tables: []engine.TableRecord{
+			{Schema: "dbo", Name: "events"},
+			{Schema: "audit", Name: "events"},
+		},
+		Columns: []engine.ColumnRecord{
+			{Schema: "dbo", Table: "events", Name: "id", Type: "int", Nullable: true},
+			{Schema: "audit", Table: "events", Name: "id", Type: "varchar(10)", Nullable: true},
+		},
+	}
+
+	eng := &fakeEngine{name: "SQL Server", snapshot: snap}
+	stubStatusEngine(t, eng)
+
+	code, out, errOut := statusIn(t, dir, "localhost")
+	assert.Equal(t, 2, code, "unexpected output: %s\n%s", out, errOut)
+	assert.Contains(t, out, "[audit].[events]")
+	assert.NotContains(t, out, "[dbo].[events]")
+	assert.NotContains(t, out, "extra:", "a declared object in another schema is never extra, drifted or not")
+	assert.Empty(t, errOut)
+}
+
+func TestStatusThirdSchemaExtraIsReported(t *testing.T) {
+	// The file declares only dbo.users; a live table in a third schema the
+	// file never mentions is extra under its qualified identity.
+	dir := t.TempDir()
+	writeFile(t, dir, statusValidFile)
+
+	snap := statusAlignedSnapshot()
+	snap.Schemas = append(snap.Schemas,
+		engine.SchemaRecord{Name: "audit"},
+		engine.SchemaRecord{Name: "reporting"},
+	)
+	snap.Tables = append(snap.Tables, engine.TableRecord{Schema: "reporting", Name: "events"})
+	snap.Columns = append(snap.Columns, engine.ColumnRecord{Schema: "reporting", Table: "events", Name: "id", Type: "int", Nullable: true})
+
+	eng := &fakeEngine{name: "SQL Server", snapshot: snap}
+	stubStatusEngine(t, eng)
+
+	code, out, errOut := statusIn(t, dir, "localhost")
+	assert.Equal(t, 2, code, "unexpected output: %s\n%s", out, errOut)
+	assert.Contains(t, out, "extra: table [reporting].[events]")
+	assert.Contains(t, out, "extra: schema [audit]", "every undeclared live schema is extra, even an empty one")
+}
+
+func TestStatusMissingQualifiedObjectNotSatisfiedByNamesake(t *testing.T) {
+	// audit.events is declared and missing live; dbo.events exists but
+	// never satisfies it: the missing fact carries the qualified identity.
+	dir := t.TempDir()
+	writeFile(t, dir, `default_schema = "dbo"
+
+schema "dbo" {}
+schema "audit" {}
+
+table "events" {
+  schema = "audit"
+  column "id" {
+    type = "int"
+  }
+}
+`)
+	snap := &engine.Snapshot{
+		Schemas: []engine.SchemaRecord{{Name: "dbo"}, {Name: "audit"}},
+		Tables:  []engine.TableRecord{{Schema: "dbo", Name: "events"}},
+		Columns: []engine.ColumnRecord{{Schema: "dbo", Table: "events", Name: "id", Type: "int", Nullable: true}},
+	}
+
+	eng := &fakeEngine{name: "SQL Server", snapshot: snap}
+	stubStatusEngine(t, eng)
+
+	code, out, errOut := statusIn(t, dir, "localhost")
+	assert.Equal(t, 2, code, "unexpected output: %s\n%s", out, errOut)
+	assert.Contains(t, out, "missing: table [audit].[events]")
+	assert.NotContains(t, out, "missing: table [dbo].[events]")
+	assert.Contains(t, out, "extra: table [dbo].[events]", "the undeclared namesake live object is extra under its qualified identity")
+}
+
+func TestStatusProtectedDefinitionNamesObject(t *testing.T) {
+	// A definition the login cannot read aborts the snapshot read: status
+	// names the qualified object and never claims no drift.
+	dir := t.TempDir()
+	writeFile(t, dir, statusValidFile)
+
+	eng := &fakeEngine{name: "SQL Server", err: fmt.Errorf("view [audit].[v_events]: definition not readable — the object is encrypted or the login lacks metadata visibility")}
+	stubStatusEngine(t, eng)
+
+	code, out, errOut := statusIn(t, dir, "localhost")
+	assert.Equal(t, 2, code)
+	assert.Empty(t, out, "no drift is reported when the read cannot complete")
+	assert.Contains(t, errOut, "snapshot:")
+	assert.Contains(t, errOut, "[audit].[v_events]")
+}
+
+func TestStatusExtraMatchingSkipsNilAndEmptyNameRows(t *testing.T) {
+	// Nil and empty-name declaration rows and live records are skipped,
+	// never reported: an empty identity is not an object.
+	doc := &desired.Document{
+		DefaultSchema: "dbo",
+		Tables:        []*desired.Table{nil, {Name: "  "}, {Name: "users"}, {Schema: "audit", Name: "events", Indexes: []*desired.Index{nil, {Name: "ix_e"}}, Constraints: []*desired.Constraint{nil, {Name: "ck_e"}}}},
+		Types:         []*desired.Type{nil, {Name: ""}, {Schema: "audit", Name: "eid"}},
+		Sequences:     []*desired.Sequence{nil, {Name: ""}, {Schema: "audit", Name: "seq"}},
+		Synonyms:      []*desired.Synonym{nil, {Name: ""}, {Schema: "audit", Name: "syn"}},
+		Views:         []*desired.View{nil, {Name: ""}, {Schema: "audit", Name: "v"}},
+		Procedures:    []*desired.Procedure{nil, {Name: ""}, {Schema: "audit", Name: "p"}},
+		Functions:     []*desired.Function{nil, {Name: ""}, {Schema: "audit", Name: "f"}},
+		Triggers:      []*desired.Trigger{nil, {Name: ""}, {Schema: "audit", Name: "tr"}},
+		DDLTriggers:   []*desired.Trigger{nil, {Name: ""}, {Name: "dt"}},
+	}
+	snap := &engine.Snapshot{
+		Tables:    []engine.TableRecord{{Schema: "dbo", Name: ""}},
+		Types:     []engine.TypeRecord{{Schema: "dbo", Name: ""}},
+		Sequences: []engine.SequenceRecord{{Schema: "dbo", Name: ""}},
+		Synonyms:  []engine.SynonymRecord{{Schema: "dbo", Name: ""}},
+		Views:     []engine.ViewRecord{{Schema: "dbo", Name: ""}},
+		Routines:  []engine.RoutineRecord{{Schema: "dbo", Name: ""}},
+		Triggers:  []engine.TriggerRecord{{Schema: "dbo", Name: ""}},
+		Indexes: []engine.IndexRecord{
+			{Schema: "dbo", Table: "events", Name: ""},
+			{Schema: "audit", Table: "events", Name: "ix_e"},
+			{Schema: "audit", Table: "events", Name: "ix_x"},
+			{Schema: "audit", Table: "ghost", Name: "ix_g"},
+		},
+		Constraints: []engine.ConstraintRecord{
+			{Schema: "dbo", Table: "events", Name: ""},
+			{Schema: "audit", Table: "events", Name: "ck_e"},
+			{Schema: "audit", Table: "events", Name: "ck_x"},
+			{Schema: "dbo", Table: "ghost", Name: "c_g"},
+		},
+	}
+
+	extra := extraObjects(doc, snap, "dbo", sqlserver.SynonymResult{})
+	objects := make([]string, 0, len(extra))
+	for _, line := range extra {
+		objects = append(objects, line.object)
+	}
+	assert.Equal(t, []string{
+		"index [audit].[events].[ix_x]",
+		"constraint [audit].[events].[ck_x]",
+	}, objects)
 }

@@ -15,12 +15,13 @@ import (
 	"strata/internal/engine"
 	"strata/internal/plan"
 	"strata/internal/publish"
-	"strata/internal/sqlserver"
 )
 
 // planReadBound bounds the snapshot read — every section of the snapshot is
-// read under this deadline, matching the spec's default 30 seconds.
-const planReadBound = 30 * time.Second
+// read under this deadline, matching the spec's default 30 seconds. A var so
+// tests can shrink it and exercise the stalled-read abort; production keeps
+// the same 30 seconds.
+var planReadBound = 30 * time.Second
 
 // historyFile is the append handle appendHistory needs — a slice of os.File
 // just wide enough to keep the write/fsync failure paths injectable.
@@ -129,13 +130,11 @@ func planCmd(dir string, args []string, out, err io.Writer) int {
 		return exitCodeFailure
 	}
 
-	// Compare and render. A refusal refuses the whole plan — no artifact is
-	// written and no record is appended.
-	synonym := sqlserver.CompareSynonyms(doc, snap)
-	deltas := append(sqlserver.CompareStructural(doc, snap), sqlserver.CompareConstraints(doc, snap)...)
-	deltas = append(deltas, sqlserver.CompareProcedurals(doc, snap)...)
-	deltas = append(deltas, synonym.Deltas...)
-	rendered, renderErr := plan.Render(doc, snap, deltas, synonym)
+	// Compare through the registered engine: the engine owns which
+	// comparisons run and their refusal semantics. A refusal refuses the
+	// whole plan — no artifact is written and no record is appended.
+	comp := eng.Compare(doc, snap)
+	rendered, renderErr := plan.Render(doc, snap, comp.Deltas, comp.Synonym)
 	if renderErr != nil {
 		reportError(err, "plan", "%v", renderErr)
 		return exitCodeFailure

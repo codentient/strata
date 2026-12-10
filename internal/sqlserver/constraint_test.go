@@ -53,7 +53,7 @@ table "users" {
 		},
 		Constraints: []engine.ConstraintRecord{
 			{Schema: "dbo", Table: "users", Name: "PK_users", Kind: "primary key", Enabled: true, Untrusted: false, Columns: []string{"id"}},
-			{Schema: "dbo", Table: "users", Name: "FK_users_orgs", Kind: "foreign key", Enabled: true, Untrusted: false, ReferencedSchema: "dbo", ReferencedTable: "orgs", ReferencedColumns: []string{"id"}, Columns: []string{"org_id"}},
+			{Schema: "dbo", Table: "users", Name: "FK_users_orgs", Kind: "foreign key", Enabled: true, Untrusted: false, ReferencedSchema: "dbo", ReferencedTable: "orgs", ReferencedColumns: []string{"id"}, Columns: []string{"org_id"}, DeleteAction: "NO ACTION", UpdateAction: "NO ACTION"},
 			{Schema: "dbo", Table: "users", Name: "CK_age", Kind: "check", Enabled: true, Untrusted: false, Columns: []string{}, Expression: "age >= 0"},
 			{Schema: "dbo", Table: "users", Name: "UQ_users_email", Kind: "unique", Enabled: true, Untrusted: false, Columns: []string{"org_id", "age"}},
 			{Schema: "dbo", Table: "users", Name: "DF_age", Kind: "default", Enabled: true, Untrusted: false, Columns: []string{"age"}, Expression: "0"},
@@ -423,7 +423,7 @@ func TestCompareConstraintsCommaInColumnNameIsNotSilentlyAligned(t *testing.T) {
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
 		Tables: []*desired.Table{
-			{Name: "users", Constraints: []*desired.Constraint{{Name: "UQ_cols", Kind: "unique", Columns: []string{"a,b"}}}},
+			{Schema: "dbo", Name: "users", Constraints: []*desired.Constraint{{Name: "UQ_cols", Kind: "unique", Columns: []string{"a,b"}}}},
 		},
 	}
 	snap := &engine.Snapshot{
@@ -444,7 +444,7 @@ func TestCompareConstraintsCommaInReferencedColumnNameIsNotSilentlyAligned(t *te
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
 		Tables: []*desired.Table{
-			{Name: "users", Constraints: []*desired.Constraint{{Name: "FK_cols", Kind: "foreign key", Columns: []string{"org_id"}, Target: "dbo.orgs", TargetColumns: []string{"id,slug"}}}},
+			{Schema: "dbo", Name: "users", Constraints: []*desired.Constraint{{Name: "FK_cols", Kind: "foreign key", Columns: []string{"org_id"}, Target: "dbo.orgs", TargetColumns: []string{"id,slug"}}}},
 		},
 	}
 	snap := &engine.Snapshot{
@@ -561,4 +561,102 @@ func TestCompareConstraintsEmptyTableNameIsRefused(t *testing.T) {
 	require.Len(t, deltas, 1)
 	assert.Contains(t, deltas[0].Reason, "table name is required")
 	assert.NotContains(t, deltas[0].SQL, "ALTER TABLE")
+}
+
+func actionFixture(t *testing.T, fkExtra, liveDelete, liveUpdate string) (*desired.Document, *engine.Snapshot) {
+	t.Helper()
+	doc, err := desired.Parse("strata.hcl", []byte(`default_schema = "dbo"
+schema "dbo" {}
+table "users" {
+  column "id" { type = "int" }
+  column "org_id" { type = "int" }
+  constraint "FK_users_orgs" {
+    kind = "foreign key"
+    columns = ["org_id"]
+    target = "dbo.orgs"
+    target_columns = ["id"]
+`+fkExtra+`  }
+}
+`))
+	require.NoError(t, err)
+	snap := &engine.Snapshot{
+		Target: "localhost",
+		Tables: []engine.TableRecord{{Schema: "dbo", Name: "users"}},
+		Constraints: []engine.ConstraintRecord{
+			{Schema: "dbo", Table: "users", Name: "FK_users_orgs", Kind: "foreign key", Enabled: true,
+				ReferencedSchema: "dbo", ReferencedTable: "orgs", ReferencedColumns: []string{"id"},
+				Columns: []string{"org_id"}, DeleteAction: liveDelete, UpdateAction: liveUpdate},
+		},
+	}
+	return doc, snap
+}
+
+func TestCompareConstraintsFKActionDriftIsDropRecreate(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_delete = \"set_null\"\n", "CASCADE", "SET_DEFAULT")
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, OpDropRecreate, deltas[0].Op)
+	assert.Contains(t, deltas[0].Reason, "delete action drifted")
+	assert.Contains(t, deltas[0].SQL, "ON DELETE SET NULL")
+	assert.Contains(t, deltas[0].SQL, "ON UPDATE SET DEFAULT", "the omitted update action must carry the attested live action")
+}
+
+func TestCompareConstraintsFKActionFoldedAligned(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_delete = \"no_action\"\n    on_update = \"set_default\"\n", "NO ACTION", "SET_DEFAULT")
+	assert.Empty(t, CompareConstraints(doc, snap), "the declared and catalog forms fold to one key")
+}
+
+func TestCompareConstraintsFKOmittedActionsPreservedOnRebuild(t *testing.T) {
+	doc, snap := actionFixture(t, "", "CASCADE", "SET_DEFAULT")
+	snap.Constraints[0].Columns = []string{"org_id", "extra"}
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, OpDropRecreate, deltas[0].Op)
+	assert.Contains(t, deltas[0].SQL, "ON DELETE CASCADE")
+	assert.Contains(t, deltas[0].SQL, "ON UPDATE SET DEFAULT")
+}
+
+func TestCompareConstraintsFKUnattestedLiveActionRefusesRebuild(t *testing.T) {
+	doc, snap := actionFixture(t, "", "", "SET_DEFAULT")
+	snap.Constraints[0].Columns = []string{"org_id", "extra"}
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.True(t, strings.HasPrefix(deltas[0].SQL, "/* not realized:"), "a rebuild without an attested live action must refuse")
+	assert.Contains(t, deltas[0].Reason, "not attested in a preservable form")
+	assert.NotContains(t, deltas[0].SQL, "ALTER TABLE")
+}
+
+func TestCompareConstraintsFKUnknownDeclaredActionIsRefused(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_delete = \"rollback\"\n", "CASCADE", "NO ACTION")
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].Reason, "unknown on_delete action")
+	assert.True(t, strings.HasPrefix(deltas[0].SQL, "/* not realized:"))
+}
+
+func TestCompareConstraintsMissingFKCarriesDeclaredActions(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_delete = \"cascade\"\n", "CASCADE", "NO ACTION")
+	snap.Constraints = nil
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, OpCreate, deltas[0].Op)
+	assert.Contains(t, deltas[0].SQL, "ON DELETE CASCADE")
+	assert.NotContains(t, deltas[0].SQL, "ON UPDATE", "an omitted action uses the SQL Server default on creation")
+}
+
+func TestCompareConstraintsFKUpdateActionDriftIsDropRecreate(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_update = \"cascade\"\n", "NO_ACTION", "NO_ACTION")
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].Reason, "update action drifted")
+	assert.Contains(t, deltas[0].SQL, "ON UPDATE CASCADE")
+	assert.Contains(t, deltas[0].SQL, "ON DELETE NO ACTION", "the omitted delete action must carry the attested live action")
+}
+
+func TestCompareConstraintsFKUnknownUpdateActionIsRefused(t *testing.T) {
+	doc, snap := actionFixture(t, "    on_update = \"rollback\"\n", "CASCADE", "NO_ACTION")
+	deltas := CompareConstraints(doc, snap)
+	require.Len(t, deltas, 1)
+	assert.Contains(t, deltas[0].Reason, "unknown on_update action")
+	assert.True(t, strings.HasPrefix(deltas[0].SQL, "/* not realized:"))
 }

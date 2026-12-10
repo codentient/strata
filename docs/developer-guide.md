@@ -26,13 +26,17 @@ specs.
 - `internal/engine` — the engine seam: the `Engine` interface, the registry
   (`Register`/`Lookup`), the fresh read-only snapshot (one 30s whole-snapshot
   bound, per-section goroutine cancellation, completeness failure), snapshot
-  hashing, and engine-derived object derivation (history tables, partition
-  functions/schemes).
+  hashing over every tracked definition fact (index filters and key
+  directions, sequence allocation state, captured module session settings and
+  signatures, stored bodies, trigger headers), and engine-derived object
+  derivation (history tables, partition functions/schemes).
 - `internal/sqlserver` — the SQL Server engine: metadata reads behind the
   registry seam, structural and constraint/synonym/procedure/indexed-view/
-  partition comparison, and delta emission. The only engine in v0.1. The DSN
-  comes from the `STRATA_MSSQL_DSN` environment variable, read lazily per
-  invocation.
+  partition comparison by schema-qualified identity, the fidelity refusals
+  (unreadable or encrypted modules, wrong-scope trigger headers, sequence
+  changes against the issued allocation state, unpreserved captured facts),
+  and delta emission. The only engine in v0.1. The DSN comes from the
+  `STRATA_MSSQL_DSN` environment variable, read lazily per invocation.
 - `internal/plan` — dependency-ordered plan rendering (topological order,
   `GO` separators only at object boundaries, once-per-plan teardown/restore of
   unchanged dependents), destructive classification (non-destructive by
@@ -60,6 +64,15 @@ specs.
   exclusive per-target lock from the eligibility check through the terminal
   history append; consume the artifact on success/failure/interrupted; a
   preflight refusal does not consume it.
+- **Qualified identity:** every compared key is `(schema, kind, name)`;
+  lookups are case-insensitive while comparisons are byte-exact, so
+  same-named objects in different schemas stay distinct and real case changes
+  are drift. DDL triggers are database-scoped and carry no schema.
+- **Fidelity refusals:** unreadable or encrypted module definitions,
+  wrong-scope trigger headers, sequence type or bounds changes against the
+  issued allocation state, and in-place changes to captured session settings
+  or explicit signatures refuse the whole plan with a named diagnostic and no
+  artifact. Status refuses to report no drift from incomplete metadata.
 - **Review gate:** `--yes` is an attestation (the pipeline reviews the exact
   artifact first); interactive approval prints the exact artifact and requires
   `y`/`yes`.
@@ -94,9 +107,10 @@ Plan → apply → archive, per `.omp/commands/strata-openspec.md`:
 Go (see `mise.toml`); testify (`require` for fatal assertions, `assert` for
 non-fatal); table-driven tests; `go test ./...`. Unit suites cover the
 desired-state parser, validator, planner, publisher, and CLI. Integration is
-verified against a live SQL Server instance (`docker strata-mssql` against a
-dedicated, created-empty database) — the full workflow plus a drift/no-drift
-cycle. Live-instance runs are performed manually and are not part of `go test ./...`.
+verified against a live SQL Server instance (`docker strata-mssql`) with
+`go test -tags=integration ./...` against dedicated created-empty databases:
+the full workflow, drift/no-drift cycles, and the end-to-end fidelity
+workflow and refusal evidence. Plain `go test ./...` stays offline.
 
 ## What's missing / to complete
 

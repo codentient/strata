@@ -242,10 +242,10 @@ func TestCompareSynonymsDeltasAreInDeclarationOrder(t *testing.T) {
 	doc := &desired.Document{
 		DefaultSchema: "dbo",
 		Synonyms: []*desired.Synonym{
-			{Name: "s_drift", Target: "dbo.users"},
-			{Name: "s_aligned", Target: "dbo.users"},
-			{Name: "s_missing", Target: "dbo.orgs"},
-			{Name: "s_refused", Target: "a.b.c.d"},
+			{Schema: "dbo", Name: "s_drift", Target: "dbo.users"},
+			{Schema: "dbo", Name: "s_aligned", Target: "dbo.users"},
+			{Schema: "dbo", Name: "s_missing", Target: "dbo.orgs"},
+			{Schema: "dbo", Name: "s_refused", Target: "a.b.c.d"},
 		},
 	}
 	snap := &engine.Snapshot{
