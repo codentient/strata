@@ -1,0 +1,85 @@
+{
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "strata-redteam found no defects. Verified: the .goreleaser.yaml hunk is byte-identical to the working-tree hunk and the recorded diffSha256 matches; skip_upload: auto unchanged (stable-only semantics preserved, comment reword cask->formula only); token wiring unchanged (pure env template reference, no secret material in diff or comments); metadata parity with the retired cask (name, repository codentient/homebrew-tap, homepage, description identical; directory Casks->Formula intended; license added exactly per task); release.yml untouched and compatible (goreleaser-action pins v2.20.6, same env/args the brews pipe consumes; ci.yml runs no goreleaser check step, so the accepted check exit-2 deprecation cannot break the CI gate); generated formula has 4 url+sha256 pairs under on_macos/on_linux with Hardware::CPU intel/arm guards, bin.install \"strata\" x4, license/homepage/desc rendered, and no Windows block (Windows channel untouched); no stale homebrew_casks or Casks references in active repo files; snapshot-formula shas differ from the release checksums per the documented non-reproducible-rebuild caveat, and the tap formula (task 2.1) takes shas from the release checksums, so no conflict. Caveats: reviewer had no shell tool, so recorded results were corroborated by on-disk artifacts; noted that --skip=publish would suppress tap pushes regardless of skip_upload, so the stable-only guarantee rests on the verified unchanged config value rather than on the snapshot log lines.",
+      "task": "1.1 Replace the `homebrew_casks` section in `.goreleaser.yaml` with a `brews` section (name `strata`, `directory: Formula`, `skip_upload: auto`, repository `codentient/homebrew-tap` with the `HOMEBREW_TAP_TOKEN` token, homepage, description, license \"Apache-2.0 with Commons Clause\"); verify with a goreleaser v2.20.6 `release --snapshot --skip=publish` run (exit 0) that writes `dist/homebrew/Formula/strata.rb` with four platform url/sha256 blocks and `bin.install \"strata\"`, plus `ruby -c` on the formula — `goreleaser check` reports the config valid but deprecated, the accepted `brews` tradeoff (design decision 2) (no production code; coverage N/A).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e8a746043dfe0922dde9092de65ac83af9f7d96f0e5807128a33d265330aa6ca",
+      "checks": [
+        {
+          "command": "GORELEASER_CURRENT_TAG=v0.1.0 /tmp/gr/goreleaser release --snapshot --clean --skip=publish",
+          "exitCode": 0,
+          "engines": [],
+          "result": "release succeeded; wrote dist/homebrew/Formula/strata.rb; zero push/tap-push log lines (skip_upload: auto honored for the snapshot tag)"
+        },
+        {
+          "command": "ruby -c dist/homebrew/Formula/strata.rb",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Syntax OK"
+        },
+        {
+          "command": "grep -c 'sha256 \"' / grep -c 'bin.install \"strata\"' / grep -c 'on_macos do\\|on_linux do' dist/homebrew/Formula/strata.rb",
+          "exitCode": 0,
+          "engines": [],
+          "result": "4 / 4 / 2 — four platform url+sha256 blocks under two OS blocks, install guessed as bin.install \"strata\""
+        }
+      ]
+    },
+    "3.1": {
+      "outcome": "no-findings",
+      "summary": "strata-redteam found no defects. Verified: install command is `brew install codentient/tap/strata` with no `--cask` in both files (README.md:23, docs/user-guide.md:15); full reads show no stale prose describing the cask as the current install path — the only surviving 'cask' mentions are the migration notes (README.md:26-28, user-guide.md:17-20); README pipeline prose reworded cask->formula and matches the true tree state (.goreleaser.yaml carries the reviewed brews section); migration note present in both files with the exact `brew uninstall --cask codentient/tap/strata` command, 'remove it first' ordering, prominent placement, and macOS-scoped rationale; independent case-insensitive 'cask' sweep over README.md + docs/ (including developer-guide.md, clean) hits only the two migration notes, and literal `--cask` occurs exactly twice (README.md:27, docs/user-guide.md:18); cross-file consistency with /tmp/tap/README.md on install/uninstall commands, stable-only/goreleaser-generated claims, and licence wording; no Gatekeeper overclaims beyond macOS scope; skip_specs confirmed in .openspec.yaml, task text matches tasks.md 3.1 verbatim, docs-only change (coverage N/A correct); working tree matches the diff post-state. Minor non-defect observations: the user-guide uninstall code span wraps across lines 18-19 but CommonMark renders it correctly; design decision 5's PATH-collision rationale is rendered in the docs as the quarantine rationale, with the prescribed instruction present and exact.",
+      "task": "3.1 Update `README.md` and `docs/user-guide.md` install sections to `brew install codentient/tap/strata` (no `--cask`), reword cask prose to formula, and add the cask-uninstall migration note; verify `grep -rn -- '--cask' README.md docs/` returns only the migration note (no production code; coverage N/A).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "134722fce569b13e338856ad01a96b5b01a5f0302390d18785bae7944afb55db",
+      "checks": [
+        {
+          "command": "grep -rn -- '--cask' README.md docs/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "exactly two hits, both the migration note (README.md:27, docs/user-guide.md:18); no install instruction uses --cask"
+        },
+        {
+          "command": "grep -n 'brew install codentient/tap/strata' README.md docs/user-guide.md",
+          "exitCode": 0,
+          "engines": [],
+          "result": "install command present in both files (README.md:23, docs/user-guide.md:15)"
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "strata-redteam re-review of the revised tap diff found no defects. Verified independently: tap clone at base ed92d59 with origin/main=ed92d59 and no commits (nothing pushed); worktree has no Casks/ (only README.md + Formula/strata.rb); staged blobs match the diff index lines; diff is a staged rename Casks/strata.rb -> Formula/strata.rb plus README modification. Formula content matches the worktree line-for-line and is structurally identical to the goreleaser v2.20.6 snapshot output (typed/frozen headers, class Strata < Formula, desc/homepage/version/license, on_macos/on_linux with Hardware::CPU guards incl. is_64_bit? on linux, 4x define_method(:install) with bin.install \"strata\"); only deltas from the snapshot are the version de-suffix and release sha256s, exactly design decision 3. All four formula sha256 equal the four non-Windows v0.1.0 checksums.txt entries (darwin_amd64 2dc70ec6, darwin_arm64 de53d6dc, linux_amd64 bb541a29, linux_arm64 63c6d0de); Windows correctly absent. Retired-cask parity: all four url/sha pairs preserved (cask version interpolation expands to the formula's literal URLs). README: install command without --cask, migration note per decision 5, quarantine rationale per decision 1, 'cask path is gone for good' per decision 3, layout bullet updated, licence untouched, no stale cask prose outside the migration note. No secrets or version hazards; skip_specs confirmed; distribution-only so coverage N/A complies. Toolset limitations (read-only, no shell): diff sha256s not recomputed, ruby -c/od not re-run, pre-revision artifact gone so literal pre-vs-post byte-diff impossible — mitigated by re-verifying all current content against independent ground truth, all passing; formula EOF newline proven via the diff, README EOF newline rests on the recorded od check (cosmetic either way). Benign: three unreachable loose objects in /tmp/tap/.git are pre-fix staging remnants.",
+      "task": "2.1 In `codentient/homebrew-tap` delete `Casks/strata.rb`, add `Formula/strata.rb` for v0.1.0 with sha256 values from the v0.1.0 release `checksums.txt`, and update the tap README install and layout sections; verify the tap tree has no `Casks/`, `ruby -c` passes on the formula, and all four sha256 values equal the v0.1.0 `checksums.txt` entries (no production code; coverage N/A).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "2181dca22a15a8e5873f1babfff483e33a5b2181854553a211979ad1cf882312",
+      "checks": [
+        {
+          "command": "ruby -c Formula/strata.rb (in /tmp/tap)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Syntax OK"
+        },
+        {
+          "command": "url/sha pair extraction from Formula/strata.rb + sorted set diff against /tmp/gr/checksums.txt (v0.1.0)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "four pairs, each archive paired with its release checksum (2dc70ec6/darwin_amd64, de53d6dc/darwin_arm64, bb541a29/linux_amd64, 63c6d0de/linux_arm64); SHA_MATCH; identical pairs to the retired cask"
+        },
+        {
+          "command": "ls Casks; git status --short (in /tmp/tap)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Casks/ absent; staged rename Casks/strata.rb -> Formula/strata.rb plus README.md modification, HEAD still at base ed92d59 (not pushed at review time)"
+        },
+        {
+          "command": "tail/od on Formula/strata.rb and README.md after newline fix",
+          "exitCode": 0,
+          "engines": [],
+          "result": "both files end with a trailing newline (end\\n and LICENSE).\\n)"
+        }
+      ]
+    }
+  }
+}

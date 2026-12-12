@@ -43,11 +43,14 @@ release:
   # prerelease component (e.g. release/v1.2.3-rc1 -> v1.2.3-rc1).
   prerelease: auto
 
-homebrew_casks:
+# Formula, not cask: cask installations are quarantined on macOS, so
+# Gatekeeper refuses the unsigned binary; formula installations are not
+# quarantined. See change switch-homebrew-to-formula, design.md decision 1.
+brews:
   - name: strata
-    directory: Casks
+    directory: Formula
     # skip_upload: auto keeps tags carrying a prerelease component (the -rcN
-    # flow) out of the tap — the cask must only ever serve stable releases.
+    # flow) out of the tap — the formula must only ever serve stable releases.
     skip_upload: auto
     repository:
       owner: codentient
@@ -55,7 +58,8 @@ homebrew_casks:
       # Fine-grained PAT (codentient/homebrew-tap, Contents: Read and write)
       # passed as the HOMEBREW_TAP_TOKEN secret: the release workflow's
       # GITHUB_TOKEN is scoped to codentient/strata and cannot write another
-      # repository (goreleaser docs: homebrew_casks "GitHub Actions").
+      # repository (goreleaser docs: brews "GitHub Actions").
       token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
     homepage: https://github.com/codentient/strata
     description: Declarative schema alignment for SQL Server
+    license: Apache-2.0 with Commons Clause

@@ -20,10 +20,15 @@ you show and approve it. Not migration-script generation.
 **Homebrew** (macOS and Linux; amd64 and arm64) — stable releases only:
 
 ```sh
-brew install --cask codentient/tap/strata
+brew install codentient/tap/strata
 ```
 
-The release pipeline generates and pushes the tap's cask for each stable
+If you previously installed the cask, remove it first:
+`brew uninstall --cask codentient/tap/strata`. Cask installations are
+quarantined on macOS, so Gatekeeper refuses the unsigned binary; formula
+installations are not.
+
+The release pipeline generates and pushes the tap's formula for each stable
 release it publishes, so `brew` tracks the latest stable version;
 prereleases (`-rcN`) are not published to the tap and stay on
 [GitHub Releases](https://github.com/codentient/strata/releases).
