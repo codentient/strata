@@ -42,3 +42,20 @@ release:
   # auto: mark the GitHub Release as a prerelease when the version carries a
   # prerelease component (e.g. release/v1.2.3-rc1 -> v1.2.3-rc1).
   prerelease: auto
+
+homebrew_casks:
+  - name: strata
+    directory: Casks
+    # skip_upload: auto keeps tags carrying a prerelease component (the -rcN
+    # flow) out of the tap — the cask must only ever serve stable releases.
+    skip_upload: auto
+    repository:
+      owner: codentient
+      name: homebrew-tap
+      # Fine-grained PAT (codentient/homebrew-tap, Contents: Read and write)
+      # passed as the HOMEBREW_TAP_TOKEN secret: the release workflow's
+      # GITHUB_TOKEN is scoped to codentient/strata and cannot write another
+      # repository (goreleaser docs: homebrew_casks "GitHub Actions").
+      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
+    homepage: https://github.com/codentient/strata
+    description: Declarative schema alignment for SQL Server

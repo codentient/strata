@@ -15,6 +15,24 @@ you show and approve it. Not migration-script generation.
   SQL Server instance; the DSN comes from `STRATA_MSSQL_DSN` and never lands in
   files or artifacts.
 
+## Install
+
+**Homebrew** (macOS and Linux; amd64 and arm64) — stable releases only:
+
+```sh
+brew install --cask codentient/tap/strata
+```
+
+The release pipeline generates and pushes the tap's cask for each stable
+release it publishes, so `brew` tracks the latest stable version;
+prereleases (`-rcN`) are not published to the tap and stay on
+[GitHub Releases](https://github.com/codentient/strata/releases).
+
+**Windows** — the tap covers macOS and Linux only; download the prebuilt
+binary from [GitHub Releases](https://github.com/codentient/strata/releases).
+
+**From source** — with Go (see `mise.toml`): `go build ./...`.
+
 ## Build and test
 
 ```sh

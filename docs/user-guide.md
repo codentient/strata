@@ -12,6 +12,9 @@ applies it only after you approve. Not migration-script generation.
 
 ## Requirements
 
+- **Homebrew** (macOS and Linux): `brew install --cask codentient/tap/strata`
+  installs the latest stable release from the project tap. The tap carries
+  stable releases only; prereleases stay on GitHub Releases.
 - Prebuilt binaries for macOS, Linux, and Windows (amd64 and arm64) are
   attached to the project's GitHub Releases.
 - Go (see `mise.toml`) to build from source: `go build ./...`. The CLI entry

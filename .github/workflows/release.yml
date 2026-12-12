@@ -23,6 +23,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Fail fast, before the version step pushes a tag: a missing tap token
+      # must not leave a half-published release behind.
+      - name: Require tap token secret
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN repository secret is not set — create a fine-grained personal access token (repository access codentient/homebrew-tap, permission Contents: Read and write) and add it as a secret before cutting a release"
+            exit 1
+          fi
       - name: Derive version and tag HEAD
         id: version
         run: |
@@ -57,3 +67,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.version }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

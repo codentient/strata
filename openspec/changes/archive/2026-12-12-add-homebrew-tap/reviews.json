@@ -1,0 +1,218 @@
+{
+  "specs": {},
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "Task 1.1 evidence satisfies every clause of the task text: repo created public via gh (verified visibility: PUBLIC, defaultBranchRef: main, name: homebrew-tap), seeded README contains all four required elements (tap description, install command brew install --cask codentient/tap/strata, source-repo link, licence note), pushed with ambient gh credentials without global config mutation or token exposure, and both stated verifications (repo-view JSON and API README diff against seed) are recorded with outputs. The empty strata-tree diff is correct for this task — it creates an external repository only, and the diff artifact was confirmed on disk (0 bytes, sha256 matching the claim); no strata file was in scope for 1.1 (docs changes belong to 4.1). Licence and description wording are consistent with README.md, LICENSE, and design decision 3. The one deferral — the seed README quoting decision 6's intended install-command form before empirical verification in 3.3 — is coherent: task 1.1 mandates the seed, 3.3 verifies the form, and the evidence explicitly declares the sequence with a commitment to revisit the tap README if 3.3 disproves the form. No secrets in the evidence, no scope creep, and every claim is backed by a recorded command/output.",
+      "task": "1.1 Create the public repository `codentient/homebrew-tap` under `codentient` via `gh`, default branch `main`, seeded with a README (what the tap is, the strata install command, source repository link, licence note), pushed with the ambient credentials; verify `gh repo view codentient/homebrew-tap --json visibility,defaultBranchRef,name` shows PUBLIC/main and `gh api repos/codentient/homebrew-tap/contents/README.md` returns the seed content — the successful push is the write-access proof task 3.2 relies on.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "gh repo create codentient/homebrew-tap --public --description \"Homebrew tap for strata — declarative schema alignment for SQL Server\" --add-readme",
+          "exitCode": 0,
+          "engines": [],
+          "result": "created https://github.com/codentient/homebrew-tap"
+        },
+        {
+          "command": "git clone https://github.com/codentient/homebrew-tap /tmp/homebrew-tap && git -c credential.helper=\"!gh auth git-credential\" push origin main",
+          "exitCode": 0,
+          "engines": [],
+          "result": "cloned (branch main), seed README committed and pushed — ambient-credential write access to the tap proven (precondition for task 3.2); no global git config modified"
+        },
+        {
+          "command": "gh repo view codentient/homebrew-tap --json name,visibility,defaultBranchRef",
+          "exitCode": 0,
+          "engines": [],
+          "result": "{\"defaultBranchRef\":{\"name\":\"main\"},\"name\":\"homebrew-tap\",\"visibility\":\"PUBLIC\"}"
+        },
+        {
+          "command": "gh api repos/codentient/homebrew-tap/contents/README.md --jq .content | base64 -d | diff - README.md",
+          "exitCode": 0,
+          "engines": [],
+          "result": "remote README identical to the seed (diff empty)"
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "Task 2.1's diff adds exactly the 17-line homebrew_casks section required by design decision 3 — all seven fields, both WHY comments, binaries omitted, token as a pure {{ .Env.HOMEBREW_TAP_TOKEN }} template reference — and the receipt diff is byte-identical to the current working tree (same blob hashes, one file touched, +17/-0). The YAML parses cleanly, interacts soundly with the existing builds/archives/checksum sections that feed the cask's URL/sha256 derivation, and skip_upload: auto is additive: it gates only the tap push, leaving the existing prerelease/GitHub-Release behavior untouched as the proposal claims. Evidence is internally consistent and verified where checkable: the diff's sha256 matches, the line count matches, the goreleaser pin (v2.20.6) matches release.yml, the tap owner/name matches the task 1.1 repo, and the secret name matches task 2.2 and the workflow follow-up. The process note is honest and coherent; no secrets and no scope creep were found.",
+      "task": "2.1 Add the `homebrew_casks` section to `.goreleaser.yaml` per design decision 3 (name strata; directory Casks; repository owner codentient / name homebrew-tap / token `{{ .Env.HOMEBREW_TAP_TOKEN }}`; homepage https://github.com/codentient/strata; description \"Declarative schema alignment for SQL Server\"; `skip_upload: auto`; binaries omitted) with a WHY comment for `skip_upload` and the token; verify `goreleaser check` (v2.20.6, the pinned version) exits 0 on the final tree.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "b372b3a7eb12fafafd38a3a5254508592d29957490ce76164e764f455cf15262",
+      "checks": [
+        {
+          "command": "goreleaser check (v2.20.6 — the version pinned in .github/workflows/release.yml)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "1 configuration file(s) validated — exit 0 on the final tree"
+        },
+        {
+          "command": "git diff --binary f635530181da1a5632c032687c2ab7cfe78ff355 7bdf2b29ca664e8cc980e8e6dfc12cf4e4de7191 (task pathspec .goreleaser.yaml; full tree without pathspec)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "17-line homebrew_casks section added; no other file touched (diff sha256 b372b3a7eb12fafafd38a3a5254508592d29957490ce76164e764f455cf15262)"
+        }
+      ]
+    },
+    "2.2": {
+      "outcome": "no-findings",
+      "summary": "Task 2.2's diff adds exactly 11 lines to .github/workflows/release.yml: a \"Require tap token secret\" guard step placed between actions/checkout and \"Derive version and tag HEAD\" (so a missing secret fails before the tag push and before any goreleaser publish), and HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }} on the goreleaser step env. The guard's ::error:: message names the fine-grained PAT requirement with exactly the scope from design decision 4 (repository access codentient/homebrew-tap, Contents: Read and write), and its WHY comment satisfies design decision 8. The secret name is consistent across the workflow (both sites), the .goreleaser.yaml token template (task 2.1), the proposal, and the tasks.md workflow follow-up bullet. Static review finds the YAML valid, step names unique, shell quoting sound (\"${HOMEBREW_TAP_TOKEN:-}\" catches both unset and empty-string secrets; the if-statement exits 0 when set under the default bash -e shell), and nothing for actionlint to flag; permissions, triggers, and the ci job are untouched. The evidence file's claims are specific and internally consistent — the snippet run is cited from the final file's lines 32–35 (exactly the run body), the diff snapshot matches the working tree byte-for-byte, no secret values appear (placeholder \"fake\" only), and there is no scope creep. Two non-findings noted for the record: the guard fires unconditionally including on rc branches (both the task text and design decision 4 specify it unconditionally — correct as specified); and the .goreleaser.yaml header comment cross-references the archived add-ci-release-pipeline design's decision numbering (pre-existing, untouched by this task, outside the diff).",
+      "task": "2.2 Plumb the tap token through `.github/workflows/release.yml`: set `HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}` on the goreleaser step env and add a fail-fast guard step (before goreleaser) that exits non-zero with a clear `::error::` message if the secret is empty, naming the fine-grained PAT requirement; verify `actionlint` reports no findings and the guard's shell logic exits 1 with the env unset and 0 with it set (local run of the same snippet).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "84a9b04882297ce9989e1ae1072a459d1d73e96f2673bda5966a80a58f6a306c",
+      "checks": [
+        {
+          "command": "actionlint .github/workflows/release.yml && actionlint (whole .github/workflows directory)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no findings (actionlint 1.7.12)"
+        },
+        {
+          "command": "guard verification: run body extracted from the final release.yml (lines 32–35), executed with HOMEBREW_TAP_TOKEN unset (expected: ::error:: + exit 1) and set (expected: exit 0); wrapper asserts both branches",
+          "exitCode": 0,
+          "engines": [],
+          "result": "unset → exit 1 printing the ::error:: message naming the fine-grained PAT requirement; set → exit 0"
+        },
+        {
+          "command": "git diff --binary 5486fa0ac55b45177a8e6410320f6fc77fda03e3 82ba5bcb929d04328f0e2bb2cc2c56df6e7bdd59 (task pathspec .github/workflows/release.yml; full tree without pathspec)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "11-line guard + env diff; no other file touched (diff sha256 84a9b04882297ce9989e1ae1072a459d1d73e96f2673bda5966a80a58f6a306c)"
+        }
+      ]
+    },
+    "3.1": {
+      "outcome": "no-findings",
+      "summary": "The evidence covers all six clauses of task 3.1 with backing commands: snapshot-first rendering was used (no fallback needed), ruby -c clean, goreleaser check exit 0, and sha256 verified against checksums.txt via the primary path (not the archive-hash alternative). Each structural claim was re-verified directly against artifacts still present in the worktree: the attached local://task-3.1-cask.rb is byte-identical to the on-disk dist/homebrew/Casks/strata.rb; its four sha256 values match dist/checksums.txt exactly for the darwin/linux × arm64/amd64 entries; the strata_#{version}_<os>_<arch>.tar.gz URLs match the config's name_template; no windows block exists despite windows zips appearing in checksums.txt; binary \"strata\" is at line 34 as claimed. The snapshot version 0.0.0-SNAPSHOT-480fa75 matches HEAD 480fa753…, dist/ is gitignored so the empty diff and identical before/after trees are coherent for a verification-only task, and the evidence honestly bounds the proof (generation/structure only; real version, resolvable URLs, and push deferred to 3.2, with the v0.0.0 snapshot download path explained). The two-commit tap state is consistent with task 1.1's evidence (gh repo create --add-readme initial commit + seed push); no secrets, no scope creep, and the cask's livecheck skip / zap :not_required / on_arm/on_intel stanzas are standard goreleaser v2 binary-cask rendering, not anomalies.",
+      "task": "3.1 Prove cask generation and structure: render the cask from the final config with goreleaser v2.20.6 (snapshot mode first — it renders without publishing; fall back to the 3.2 throwaway release if snapshot does not render it); verify `ruby -c` on the rendered cask is clean, the `url`/`sha256` blocks cover darwin and linux × amd64/arm64 matching the `strata_<version>_<os>_<arch>` naming, every sha256 equals the corresponding `checksums.txt` entry (or the locally built archive's hash), and no windows block is present; verify `goreleaser check` still exits 0.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "goreleaser check (v2.20.6) on the final config",
+          "exitCode": 0,
+          "engines": [],
+          "result": "1 configuration file(s) validated — exit 0"
+        },
+        {
+          "command": "goreleaser release --snapshot --clean from repo root (repo .goreleaser.yaml, no -f override, no tokens in env)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "homebrew cask pipe rendered dist/homebrew/Casks/strata.rb (sha256 34e99eae9a2ffdd4823a6d7ff84a5ace9a1f0c545b9f4f2333b5dce96a56edf2); no publishing — tap commit count unchanged (both commits from task 1.1 seeding)"
+        },
+        {
+          "command": "ruby -c dist/homebrew/Casks/strata.rb",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Syntax OK"
+        },
+        {
+          "command": "sha256 verification loop: cask sha256 vs dist/checksums.txt for strata_<version>_<os>_<arch>.tar.gz (darwin/linux × arm64/amd64) + structure greps (on_macos/on_linux blocks, windows count, binary stanza)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all four platforms OK (sha_verify_fail=0); one on_macos + one on_linux block; zero windows mentions; binary \"strata\" present"
+        }
+      ]
+    },
+    "3.2": {
+      "outcome": "no-findings",
+      "summary": "Task 3.2's evidence was verified accurate and complete on every verifiable clause: release v9.9.9 exists (non-prerelease, 7 assets = six archives + checksums.txt), the tap's main carries Casks/strata.rb at version 9.9.9 (byte-identical to the recorded artifact, ruby -c clean, four correctly-named url lines, no windows block), all four sha256 values match the release's checksums.txt, all four URLs return HTTP 200 on HEAD after version substitution, the overlay is faithful (clone tree 6b4204a4 byte-identical to the claimed worktree tree; staged set exactly 7 files / 417 insertions), the real repo is untouched (HEAD 480fa75 == origin/main, 0 local tags, same three dirty entries), and the real v0.0.1 release + tag (-> 8a78fbe, 7 assets) are intact. The initial review raised one finding: the v9.9.9 throwaway pivot was never propagated to the cleanup plan — the tasks.md 3.3 line and design.md decision 7/Risks still named v0.0.1 as the throwaway to delete, so a literal 3.3 execution would have destroyed the real v0.0.1 release/tag the change protects. Fixed by rewriting the 3.3 line (delete v9.9.9 + its remote tag; reset tap main to seed 17e02bd2; verify the real v0.0.1 release+tag untouched; disclose dangling overlay commit 15ab5e1) and design.md decision 7 + Risks (throwaway = v9.9.9, v0.0.1 protected); a full grep of the change dir confirms no stale throwaway-vs-v0.0.1 pairing remains. The focused re-review returned no-findings: the fix is verified against live state, internally consistent across tasks.md/design.md/evidence, and it did not alter 3.2's evidence or its cask/diff artifacts. No secrets anywhere; no scope creep.",
+      "task": "3.2 Prove the real publish+push path: goreleaser release refuses a dirty worktree (this change's edits are legitimately uncommitted) and a real stable release `v0.0.1` already exists on codentient/strata (published 2026-12-12 via the release/v0.0.1 pipeline — must not be touched), so build the throwaway from a clean throwaway clone of codentient/strata at HEAD (480fa75) with the current worktree state overlaid and committed in the clone (mirroring the production flow where a release branch carries committed changes), push tag `v9.9.9` (obviously fake, stable — required for `skip_upload: auto` to push the cask — no collision with real tags) from the clone, and run goreleaser v2.20.6 release with `GITHUB_TOKEN` and `HOMEBREW_TAP_TOKEN` set from the ambient gh credentials (the write access proven in 1.1); verify the GitHub Release `v9.9.9` exists with the six archives plus checksums.txt, and the tap's `main` now carries `Casks/strata.rb` with version `9.9.9`, every URL resolving (HTTP 200 on a HEAD request), and every sha256 matching the release's checksums.txt; leave the release and tap commit live for 3.3; never modify the real repo's worktree, index, HEAD, or its `v0.0.1` release/tag.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "efaa0ee91e9746a8fdf446bc1ba8538699ceefe4f3e5a12c93a2f273e2182690",
+      "checks": [
+        {
+          "command": "goreleaser v2.20.6 release (GITHUB_TOKEN + HOMEBREW_TAP_TOKEN via env from gh auth token) from a clean throwaway clone at HEAD 480fa75 with the worktree overlaid+committed, tag v9.9.9 pushed from the clone",
+          "exitCode": 0,
+          "engines": [],
+          "result": "release succeeded after 8s: six archives + checksums.txt built; homebrew cask written; SCM release created+published (tag v9.9.9, repo codentient/strata); seven assets uploaded; cask pushed to codentient/homebrew-tap (Casks/strata.rb, commit bc8dbabc)"
+        },
+        {
+          "command": "post-publish verification: gh release view v9.9.9; fetch pushed cask via gh api; ruby -c; sha256 vs the release checksums.txt; HEAD each cask url with version substituted",
+          "exitCode": 0,
+          "engines": [],
+          "result": "release v9.9.9 non-prerelease with seven assets; cask ruby -c clean, version 9.9.9, exactly four url lines, no windows; all four sha256 OK (sha_verify_fail=0); all four URLs HTTP 200"
+        },
+        {
+          "command": "integrity: git status/tag in the real repo; overlay-commit tree vs worktree tree; real v0.0.1 release+tag state",
+          "exitCode": 0,
+          "engines": [],
+          "result": "real repo worktree/index/HEAD unchanged (same three dirty entries, 0 local tags); overlay tree 6b4204a4 byte-identical to the worktree tree; real v0.0.1 release+tag intact (tag -> 8a78fbe, seven assets)"
+        },
+        {
+          "command": "finding-resolution grep audit of the change dir (every v0.0.1 mention denotes the protected real release; every throwaway/delete reference is v9.9.9) plus a focused re-review of the tasks.md 3.3 + design.md fix",
+          "exitCode": 0,
+          "engines": [],
+          "result": "re-review outcome no-findings: fix verified against live state, no stale pairings, internally consistent, 3.2 evidence + cask/diff artifacts unchanged"
+        }
+      ]
+    },
+    "3.3": {
+      "outcome": "no-findings",
+      "summary": "Task 3.3's evidence satisfies every clause of the task text, and all post-cleanup claims were independently re-verified live and found true: release v9.9.9 and tag v9.9.9 are gone (404s), only v0.0.1 remains (non-prerelease, 7 assets, tag ref 8a78fbec), the tap codentient/homebrew-tap main is the seed 17e02bd2 carrying README.md only (cask commit bc8dbabc dangling with 17e02bd2 as parent, consistent with the recorded force-push bc8dbab...17e02bd), strata main is unchanged at 480fa753, and overlay commit 15ab5e1 is reachable-by-sha but unreachable from any ref - honestly disclosed as inert. The install proof is coherent: from a fully clean state, brew install --cask codentient/tap/strata auto-tapped, installed, and linked the binary; the verified command is byte-identical to the documented one (so 4.1 needs no adjustment), the claimed help output matches the actual CLI usage text in internal/cli/cli.go, the binary-artifact-cask scope note is accurate (strata is a CLI), and the cannot-re-run-after-cleanup limitation is disclosed rather than hidden. Local cleanup is confirmed on disk (Taps and Caskroom empty, bin/strata gone, /tmp/release-proof removed, 0 local tags), and the empty diff is valid (0 bytes, correct sha256; tree 80398af2 blobs match the current worktree file-for-file). No contradictions with design decisions 6/7, the Risks section, or the 3.2 receipt; no secrets; cleanup scope stayed strictly within the throwaway artifacts.",
+      "task": "3.3 Prove the user-facing install and clean up: time-boxed Homebrew bootstrap on this Linux host (user prefix; if it fails, record the limitation and skip to cleanup); run the documented install command (`brew install --cask codentient/tap/strata`, adjusted to the form the 3.1–3.2 evidence supports) and verify `strata --help` exits 0 from the installed binary; then unconditionally clean up — delete the throwaway GitHub Release v9.9.9 and its remote tag (the local tag lives only in the throwaway clone /tmp/release-proof and disappears with it; the real repo has 0 local tags), reset the tap's `main` to seed commit `17e02bd2` (verified parent of cask commit bc8dbabc), and verify: the tap no longer carries `Casks/strata.rb`, release+tag v9.9.9 are gone, and the real v0.0.1 release + tag (→ 8a78fbe) still exist untouched. Deleting the v9.9.9 tag leaves overlay commit 15ab5e1 dangling on origin (unreachable, eventually GC'd by GitHub — disclosed in 3.2's evidence; `main` unaffected).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "brew install --cask codentient/tap/strata from a fully clean state (tap untapped, no binary, Caskroom empty), time-boxed",
+          "exitCode": 0,
+          "engines": [],
+          "result": "brew auto-tapped (Tapping codentient/tap / Cloning into... / Tapped 1 cask), trusted, fetched, installed, linked ~/homebrew/bin/strata -> Caskroom/strata/9.9.9/strata; confirms design decision 6 (no separate brew tap step); command byte-identical to the documented form"
+        },
+        {
+          "command": "strata --help from the installed binary",
+          "exitCode": 0,
+          "engines": [],
+          "result": "printed real CLI help (init / validate / plan / apply / status), matching internal/cli/cli.go usage text"
+        },
+        {
+          "command": "cleanup: gh release delete v9.9.9; gh api -X DELETE the tag ref; fresh-clone tap -> reset --hard 17e02bd2 -> push --force origin main; local brew uninstall + untap; rm -rf /tmp/release-proof",
+          "exitCode": 0,
+          "engines": [],
+          "result": "release+tag v9.9.9 gone (404); tap main = seed 17e02bd2, README only; force-push bc8dbab...17e02bd; local Caskroom/Taps empty, bin/strata gone, /tmp/release-proof removed"
+        },
+        {
+          "command": "post-cleanup verification + integrity: gh release list/view, gh api tag refs, tap contents, strata main, real-repo status/tags; post-tree vs pre-tree 80398af2",
+          "exitCode": 0,
+          "engines": [],
+          "result": "only v0.0.1 remains (7 assets, tag 8a78fbec, untouched); strata main 480fa753 unchanged; overlay 15ab5e1 dangling (disclosed, inert); real repo 3 dirty entries + 0 local tags; post-tree == pre-tree, diff 0 bytes"
+        }
+      ]
+    },
+    "4.1": {
+      "outcome": "no-findings",
+      "summary": "Task 4.1's evidence is accurate and complete on every verifiable clause, independently re-verified against the real files, the diff artifact, the repo wiring, and the GitHub Releases URL. The README \"## Install\" section (lines 18-34, before \"## Build and test\") carries all four required elements - the verified command brew install --cask codentient/tap/strata in a sh fence (line 23, byte-exact, confirmed via cat -A), the stable-releases-only note, Windows-via-GitHub-Releases, and build-from-source via Go - and the user-guide Requirements lists the Homebrew route first (lines 15-17) with correct indented continuation; a repo-wide sweep found no near-miss command variants (the only brew tap mention is the rejected-alternatives prose in proposal.md, consistent with design decision 6). Cross-links resolve: LICENSE (12318 bytes), the GitHub Releases URL (HTTP 200), and mise.toml/developer-guide/user-guide all present. The diff artifact (1608 bytes) matches git diff b85441b..1e2bdc1 exactly and touches only README.md (+18) and docs/user-guide.md (+3), additions-only; the post-tree matches the current worktree for all tracked files. The stable-only framing is evergreen and consistent with .goreleaser.yaml (homebrew_casks with skip_upload: auto - stable tags push, -rcN skip), the 3.1/3.2 receipts (no windows block), the design context (no Homebrew on Windows), and design decision 6's accepted inert-tap state (no claim that v0.0.1 has a cask); all structure claims re-verified. No secrets, no scope creep.",
+      "task": "4.1 Add the Homebrew install path to the docs: README.md gets a \"## Install\" section (the verified install command, stable-releases-only note, Windows via GitHub Releases, build from source via Go) and docs/user-guide.md's Requirements lists the Homebrew route first; verify every documented command string matches the form verified in 3.3 byte-for-byte and the cross-links (LICENSE, GitHub Releases) resolve.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "8d316e92c8a12e635d5c0baa69b026266a83d84de8b6cb783e79def13209a6ea",
+      "checks": [
+        {
+          "command": "grep the install command string in README.md + docs/user-guide.md; repo-wide sweep for brew variants",
+          "exitCode": 0,
+          "engines": [],
+          "result": "byte-exact in both files (README:23 in sh fence, cat -A confirmed; user-guide:15 inline); no near-miss variants (only brew tap mention is proposal.md rejected-alternatives prose)"
+        },
+        {
+          "command": "cross-link resolution: stat LICENSE + linked docs; curl -sIL the GitHub Releases URL",
+          "exitCode": 0,
+          "engines": [],
+          "result": "LICENSE 12318 bytes; GitHub Releases HTTP 200; user-guide/developer-guide/mise.toml all present"
+        },
+        {
+          "command": "structure + markdown integrity: README section order, code-fence balance, backtick parity",
+          "exitCode": 0,
+          "engines": [],
+          "result": "Install(18) before Build-and-test(36); Homebrew first Requirements bullet with correct continuation; 4 balanced fence lines; backticks even (README 40, user-guide 286)"
+        },
+        {
+          "command": "diff scope + wiring consistency: git diff --stat b85441b..1e2bdc1 vs the artifact; cross-check .goreleaser.yaml homebrew_casks + skip_upload: auto and design decisions 6/8",
+          "exitCode": 0,
+          "engines": [],
+          "result": "diff README(+18) + user-guide(+3) only, additions-only, matches artifact; stable-only framing consistent with wiring + design; post-tree matches worktree"
+        }
+      ]
+    }
+  }
+}
