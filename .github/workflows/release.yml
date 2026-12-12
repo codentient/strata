@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - 'release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI gate
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publish release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Derive version and tag HEAD
+        id: version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#release/}"
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release branches must be named release/vX.Y.Z (got '${GITHUB_REF_NAME}')"
+            exit 1
+          fi
+          head_sha=$(git rev-parse HEAD)
+          if git fetch -q origin "refs/tags/$version" 2>/dev/null; then
+            tagged=$(git rev-parse "FETCH_HEAD^{commit}")
+            if [ "$tagged" != "$head_sha" ]; then
+              echo "::error::tag $version already exists at $tagged but HEAD is $head_sha — the branch moved after tagging; resolve the tag deliberately"
+              exit 1
+            fi
+            echo "tag $version already points at HEAD; reusing"
+          else
+            git tag "$version"
+            git push origin "refs/tags/$version"
+            echo "created and pushed tag $version at $head_sha"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.4 # keep in sync with mise.toml
+      - name: Run goreleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.6
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.version }}

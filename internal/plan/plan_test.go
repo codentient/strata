@@ -44,18 +44,6 @@ func tableDropColumnDelta(schema, name string) sqlserver.Delta {
 
 func stepKey(s Step) string { return string(s.Phase) + ":" + s.Object.Kind + ":" + s.Object.Name }
 
-func stepOf(t *testing.T, rendered *Rendered, phase StepPhase, kind, name string) *Step {
-	t.Helper()
-	for i := range rendered.Steps {
-		s := rendered.Steps[i]
-		if s.Phase == phase && strings.EqualFold(s.Object.Kind, kind) && strings.EqualFold(s.Object.Name, name) {
-			return &rendered.Steps[i]
-		}
-	}
-	t.Fatalf("step %s/%s/%s not found in: %+v", phase, kind, name, rendered.Steps)
-	return nil
-}
-
 func stepsByPhase(rendered *Rendered, phase StepPhase) []int {
 	var out []int
 	for i, s := range rendered.Steps {

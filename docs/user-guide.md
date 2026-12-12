@@ -12,8 +12,10 @@ applies it only after you approve. Not migration-script generation.
 
 ## Requirements
 
-- Go (see `mise.toml`) to build from source: `go build ./...`. The CLI entry is
-  `cmd/strata`; everything lives under `internal/`.
+- Prebuilt binaries for macOS, Linux, and Windows (amd64 and arm64) are
+  attached to the project's GitHub Releases.
+- Go (see `mise.toml`) to build from source: `go build ./...`. The CLI entry
+  is `cmd/strata`; everything lives under `internal/`.
 - A SQL Server instance reachable by a local DSN in `STRATA_MSSQL_DSN` for
   `plan`, `apply`, and `status`. `init` and `validate` run fully offline.
 

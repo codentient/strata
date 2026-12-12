@@ -70,7 +70,7 @@ var (
 // Register adds an engine to the registry. Registering two engines under
 // the same canonical name is a programming error and panics.
 func Register(e Engine) {
-	if e == nil || reflect.ValueOf(e).Kind() == reflect.Ptr && reflect.ValueOf(e).IsNil() {
+	if e == nil || reflect.ValueOf(e).Kind() == reflect.Pointer && reflect.ValueOf(e).IsNil() {
 		panic("engine: nil engine registered")
 	}
 	name := e.Name()

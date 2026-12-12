@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.4 # keep in sync with mise.toml
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+  test:
+    name: Build, vet, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.4 # keep in sync with mise.toml
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test with coverage
+        run: |
+          set -euo pipefail
+          go test ./... -covermode=atomic -coverprofile=coverage.out | tee test-output.txt
+          {
+            echo "## Coverage"
+            echo '```'
+            grep -E 'coverage: [0-9.]+%' test-output.txt || true
+            echo '```'
+            echo
+            echo "**Total:** $(go tool cover -func=coverage.out | tail -1 | awk '{print $NF}')"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.out
+
+  integration:
+    name: Integration (SQL Server 2022)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Strata-Ci-Dummy-2026
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd="/opt/mssql-tools18/bin/sqlcmd -C -U sa -P 'Strata-Ci-Dummy-2026' -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-retries 10
+    env:
+      STRATA_MSSQL_DSN: sqlserver://sa:Strata-Ci-Dummy-2026@localhost:1433?database=master
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.4 # keep in sync with mise.toml
+      - name: Integration tests
+        run: go test -tags=integration -timeout 10m ./...

@@ -58,7 +58,7 @@ func isHelp(args []string) bool {
 }
 
 func usageError(out, err io.Writer, reason string) int {
-	fmt.Fprintln(err, "strata: "+reason)
-	fmt.Fprint(out, usage)
+	_, _ = fmt.Fprintln(err, "strata: "+reason)
+	_, _ = fmt.Fprint(out, usage)
 	return 2
 }

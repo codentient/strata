@@ -177,14 +177,14 @@ func validateTypeName(name string, doc *Document, length int) *Diagnostic {
 		if qualified {
 			return &Diagnostic{Rule: "unsupported type form", Detail: fmt.Sprintf("built-in type %q carries no schema qualifier", base)}
 		}
-		if strings.Index(base, "(") == -1 && spec.paramMax == 1 && !spec.optional && length > 0 {
+		if !strings.Contains(base, "(") && spec.paramMax == 1 && !spec.optional && length > 0 {
 			// Bare single-parameter built-in with a length fact — lifted to
 			// the parameterized form; the length fills the parameter. Only the
 			// length-bounded family (not optional precision types, which the
 			// parameterized form alone expresses) is lifted.
 			return nil
 		}
-		if strings.Index(base, "(") == -1 && spec.paramMax == 1 && spec.optional && length > 0 {
+		if !strings.Contains(base, "(") && spec.paramMax == 1 && spec.optional && length > 0 {
 			// Optional precision types cannot be expressed through the length
 			// fact — the parameterized form carries the parameter.
 			return &Diagnostic{Rule: "invalid parameter shape", Detail: fmt.Sprintf("length is not meaningful for %s (carry the parameterized form, e.g. %s(7))", base, name)}
@@ -382,9 +382,10 @@ func checkForeignKeyTarget(c *Constraint, doc *Document, add func(Diagnostic)) {
 			return
 		}
 		detail := fmt.Sprintf("target %q is not a valid schema-qualified reference", c.Target)
-		if problem.EmptyPart == 1 {
+		switch problem.EmptyPart {
+		case 1:
 			detail = fmt.Sprintf("target %q has an empty schema part", c.Target)
-		} else if problem.EmptyPart == 2 {
+		case 2:
 			detail = fmt.Sprintf("target %q has an empty table part", c.Target)
 		}
 		add(Diagnostic{Subject: subject, Rule: "invalid foreign-key target form", Detail: detail})
@@ -424,9 +425,10 @@ func checkSynonymTarget(s *Synonym, doc *Document, add func(Diagnostic)) {
 			return
 		}
 		detail := fmt.Sprintf("target %q is not a valid schema-qualified reference", s.Target)
-		if problem.EmptyPart == 1 {
+		switch problem.EmptyPart {
+		case 1:
 			detail = fmt.Sprintf("target %q has an empty schema part", s.Target)
-		} else if problem.EmptyPart == 2 {
+		case 2:
 			detail = fmt.Sprintf("target %q has an empty object part", s.Target)
 		}
 		add(Diagnostic{Subject: subject, Rule: "invalid synonym target form", Detail: detail})
@@ -471,9 +473,10 @@ func checkTriggerParent(tr *Trigger, doc *Document, add func(Diagnostic)) {
 			return
 		}
 		detail := fmt.Sprintf("on %q is not a valid schema-qualified reference", tr.On)
-		if problem.EmptyPart == 1 {
+		switch problem.EmptyPart {
+		case 1:
 			detail = fmt.Sprintf("on %q has an empty schema part", tr.On)
-		} else if problem.EmptyPart == 2 {
+		case 2:
 			detail = fmt.Sprintf("on %q has an empty parent name", tr.On)
 		}
 		add(Diagnostic{Subject: subject, Rule: "invalid trigger parent form", Detail: detail})

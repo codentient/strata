@@ -1245,7 +1245,7 @@ func stripFoldComments(s string) string {
 				i++
 			}
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			for i+2 < len(s) && !(s[i+1] == '*' && s[i+2] == '/') {
+			for i+2 < len(s) && (s[i+1] != '*' || s[i+2] != '/') {
 				i++
 			}
 			i += 2

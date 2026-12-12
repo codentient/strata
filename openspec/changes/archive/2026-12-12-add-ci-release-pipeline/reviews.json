@@ -1,0 +1,345 @@
+{
+  "specs": {},
+  "tasks": {
+    "1.1": {
+      "outcome": "no-findings",
+      "summary": "Task 1.1 is complete and clean: `.golangci.yml` (v2 schema; errcheck, govet, ineffassign, staticcheck, unused enabled explicitly; gofmt + goimports formatters, trailing newline present) conforms to design decision 6, and all 43 baseline findings were fixed minimally and verified behavior-preserving — the single exclusion (`internal/desired/name.go:9`, SA6005) carries an empirically accurate WHY comment documenting that EqualFold would flip `SameName(\"İ\",\"i\")` from true to false (golang/go#52204, dominikh/go-tools#1246) — with `golangci-lint run` (v2.16.0) exiting 0 (\"0 issues.\"), `golangci-lint fmt --diff` empty, `config verify` clean, and `go build`/`go vet`/`go test ./...` all passing on the final tree (diff sha256 `a17054b1928ff844116b02cc1c3f32e7ad674869b7d6bc998d4c280caf7ccbca`, after-tree `49a576c3…`). One forward-looking note for later tasks: ~30 bare `defer db.Close()` sites in `//go:build integration`-tagged files sit outside the default lint build context; adding `build-tags: integration` to `.golangci.yml` would surface them as errcheck findings.",
+      "task": "1.1 Add `.golangci.yml` (v2 schema: errcheck, govet, ineffassign, staticcheck, unused enabled explicitly; gofmt + goimports formatters) after installing golangci-lint v2.x locally; verify `golangci-lint run` exits 0 on the current tree — fix findings minimally or exclude with a WHY comment, never by disabling a default linter.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "a17054b1928ff844116b02cc1c3f32e7ad674869b7d6bc998d4c280caf7ccbca",
+      "checks": [
+        {
+          "command": "GOBIN=~/go/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0",
+          "exitCode": 0,
+          "engines": [],
+          "result": "durable install: ~/go/bin/golangci-lint v2.16.0"
+        },
+        {
+          "command": "gofmt -l .",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no files listed"
+        },
+        {
+          "command": "~/go/bin/golangci-lint run",
+          "exitCode": 0,
+          "engines": [],
+          "result": "0 issues. — exit 0 on the final tree (re-run after the trailing-newline fix; two consecutive runs before it)"
+        },
+        {
+          "command": "~/go/bin/golangci-lint fmt --diff",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — no formatting differences"
+        },
+        {
+          "command": "~/go/bin/golangci-lint config verify",
+          "exitCode": 0,
+          "engines": [],
+          "result": "configuration valid"
+        },
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all packages ok"
+        }
+      ]
+    },
+    "3.2": {
+      "outcome": "no-findings",
+      "summary": "The proof holds and reconciles with both the source and design decision 3. All integration-gated live suites — 2 in `internal/cli` and 8 in `internal/sqlserver` (the assignment's file list undercounts; the actual gated set is `live_column`, `live_fidelity`, `live_index`, `live_qualified`, `live_referential`, `live_trigger`, `live_type_sequence`, `live_visibility` in sqlserver plus `live_cross_schema` and `live_fidelity_workflow` in cli) — carry `//go:build integration` (line 1 of each), read `STRATA_MSSQL_DSN` via `os.Getenv` and fail fast with `require.NotEmpty` + `msdsn.Parse` (e.g. `live_visibility_integration_test.go:36-41`), create a pid-suffixed dedicated database with a per-test-unique prefix (`strata_crossschema_%d`, `strata_fidelity_%d`, etc.) and drop it via `t.Cleanup` (e.g. `live_cross_schema_integration_test.go:41-55`, `live_fidelity_workflow_integration_test.go:41-55`); no `t.Skip` or other skip condition exists in any live file, and no file logs or writes the DSN (the only `os.WriteFile` is HCL config into `t.TempDir`, `live_cross_schema_integration_test.go:195`; plan artifacts land in the temp project root per `publish.go:19-20`). The current tree matches evidence item 8 exactly (only task-1.1 `internal/**` edits + untracked `.golangci.yml` and `openspec/changes/add-ci-release-pipeline/`; no `dist/`, coverage files, or stray artifacts), and evidence items 4–5 (7.2s/11.5s package timings vs 0.08s/0.04s unit-only; only system databases left) confirm the tagged suites actually executed and self-cleaned. The recipe matches decision 3 on image, port 1433, in-container `/opt/mssql-tools18/bin/sqlcmd -C -Q 'SELECT 1'`, and the exact DSN shape `sqlserver://sa:<dummy>@localhost:1433?database=master`; the 20-char four-category password satisfies the complexity policy. One reconciled deviation: the local health loop used 5s/24 tries rather than the design's 10s/10 — same command and binary, strictly more generous tolerance (120s vs 100s) against a ~5s observed startup, so it cannot mask a CI health-check failure.",
+      "task": "3.2 Prove the integration recipe against a real SQL Server 2022 (SQL Server engine): run `mcr.microsoft.com/mssql/server:2022-latest` with the workflow's dummy SA password and health check, export the same DSN as `STRATA_MSSQL_DSN`, verify `go test -tags=integration ./...` passes, remove the container, and confirm no DSN landed in repo files or artifacts.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "docker pull mcr.microsoft.com/mssql/server:2022-latest",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "image pulled; digest sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff"
+        },
+        {
+          "command": "docker run -d --name strata-ci-mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=<redacted-dummy> -e MSSQL_PID=Developer -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "container started; port 1433 verified free beforehand"
+        },
+        {
+          "command": "docker exec strata-ci-mssql /opt/mssql-tools18/bin/sqlcmd -C -U sa -P <redacted-dummy> -Q \"SELECT 1\" (retry loop)",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "healthy after ~5s; SELECT @@VERSION → Microsoft SQL Server 2022 (RTM-CU28-GDR) (KB5133578) - 16.0.4335.5 (X64)"
+        },
+        {
+          "command": "STRATA_MSSQL_DSN=<dsn-with-redacted-dummy> go test -tags=integration -timeout 10m ./...",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "all packages ok; internal/cli 7.189s, internal/sqlserver 11.471s — live suites executed (unit-only runs measure 0.08s/0.04s)"
+        },
+        {
+          "command": "docker exec strata-ci-mssql /opt/mssql-tools18/bin/sqlcmd -C -U sa -P <redacted-dummy> -Q \"SELECT name FROM sys.databases\"",
+          "exitCode": 0,
+          "engines": [
+            "SQL Server"
+          ],
+          "result": "only master/model/msdb/tempdb — suites dropped their own databases"
+        },
+        {
+          "command": "docker rm -f strata-ci-mssql",
+          "exitCode": 0,
+          "engines": [],
+          "result": "container removed"
+        },
+        {
+          "command": "! grep -rn <redacted-dummy> . --exclude-dir=.git",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no matches — no DSN or password in repo files"
+        },
+        {
+          "command": "git status --porcelain",
+          "exitCode": 0,
+          "engines": [],
+          "result": "only task-1.1 changes plus openspec/changes/; no stray artifacts (no dist/, no coverage files)"
+        }
+      ]
+    },
+    "1.2": {
+      "outcome": "no-findings",
+      "summary": "The diff adds `.goreleaser.yaml` (v2 schema) and a `dist/` line to `.gitignore`, exactly as task 1.2 and design decisions 4–5 require, with no deviations: single build `./cmd/strata` → binary `strata` with `CGO_ENABLED=0`, `-trimpath`, ldflags `-s -w` across linux/darwin/windows × amd64/arm64; archive `name_template` `{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}` (single-quoted, parses intact; `.Version` is the un-v-prefixed tag per `TrimPrefix`, confirmed by the scratch snapshot output); windows zip format override; `checksums.txt`; `release.prerelease: auto` (parses as the string `'auto'`, correct per v2.20.6 source); no `before` hooks, no `version_templates`; no secrets. The header comment's claims are factually accurate — `version_templates` removal and tag-based versioning match design decision 4, and `GORELEASER_CURRENT_TAG` is present in the actual v2.20.6 binary. `goreleaser check` passes (exit 0, re-verified) with goreleaser v2.20.6 durably installed at `~/go/bin/goreleaser`. The sole prior finding (missing trailing newline at `.goreleaser.yaml` EOF) is remediated and verified at the byte level; nothing else surfaced on re-review.",
+      "task": "1.2 Add `.goreleaser.yaml` (v2 schema: project_name strata; build ./cmd/strata, CGO_ENABLED=0, -trimpath, ldflags -s -w; goos linux/darwin/windows × goarch amd64/arm64; archives `strata_<version>_<os>_<arch>` with windows zip override; checksums.txt; `release.prerelease: auto`; version comes from the current tag — v2 removed `version_templates`, so the release workflow derives it from the branch name, tags HEAD, and sets `GORELEASER_CURRENT_TAG` per design decision 4) after installing goreleaser v2.x; verify `goreleaser check` passes.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "bf9284a2e7c8c76fce24987b95811d4d861672738b006153c7d8d06291e45b0d",
+      "checks": [
+        {
+          "command": "~/go/bin/goreleaser check",
+          "exitCode": 0,
+          "engines": [],
+          "result": "1 configuration file(s) validated — exit 0 on the final tree (re-run after the trailing-newline fix)"
+        },
+        {
+          "command": "goreleaser release --snapshot --clean (scratch module with identical config)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "pre-validation: built all six targets; windows zip override honored; name template strata_<version>_<os>_<arch>; checksums.txt produced — release succeeded"
+        },
+        {
+          "command": "tail -c 1 <file> | od -An -c on .goreleaser.yaml and .gitignore",
+          "exitCode": 0,
+          "engines": [],
+          "result": "both end in exactly one newline (1041 bytes and 17 bytes)"
+        }
+      ]
+    },
+    "2.1": {
+      "outcome": "no-findings",
+      "summary": "The diff adds exactly one new file, `.github/workflows/ci.yml` (80 lines + trailing newline; sha256 of the diff snapshot matches the declared `8309833c…`, and the on-disk file is byte-identical to the diff content per `cmp`). All ten attack vectors came back clean. **Triggers** (ci.yml:9–13) are exactly `pull_request` + `push[main]` + `workflow_call` — no `release/**` trigger (design decision 1; task 2.2's own check item), no path filters. **Permissions** (ci.yml:15–16) is workflow-level `contents: read` with zero job- or step-level `permissions:` blocks, so nothing escalates it. The **lint** job uses setup-go with `go-version: 1.27.4` (parses as a YAML string — verified) plus the \"# keep in sync with mise.toml\" comment (also on the test and integration jobs, lines 38 and 84; mise.toml pins `go = \"1.27.4\"`, and go1.27.4 exists in go.dev's download feed), and `golangci-lint-action@v9` with `version: v2.16.0` — a real release tag whose `version` input I confirmed in the actual action.yml at v9.3.0; `.golangci.yml` is the v2 schema with the standard set + gofmt/goimports, and nothing is disabled or weakened in the workflow. The **test** job orders checkout → setup-go → Build → Vet → Test → Upload; `set -euo pipefail` (ci.yml:45) makes a `go test` failure fail the step despite the `tee` pipe, and the `|| true` grep (ci.yml:50) is only reachable after success so it cannot mask a failure; the summary block appends with `>>` and its pattern `coverage: [0-9.]+%` matches real `go test` output (`? pkg [no test files]` lines simply don't match); the total via `go tool cover -func | tail -1 | awk '{print $NF}'` yields the percentage; `upload-artifact@v7.0.2`'s `name`/`path` inputs confirmed in its real action.yml. The **integration** job's folded scalar parses (verified via `yaml.safe_load`) to exactly `--health-cmd=\"…\" --health-interval 10s --health-retries 10`; the `--health-cmd=\"…\"` equals-quoted form is GitHub's documented pattern for docker options containing spaces, the inner single quotes belong to the in-container shell, and the literal dummy password needs no `$$`; the health command (`sqlcmd -C -U sa -P '<dummy>' -Q 'SELECT 1'`, 10s × 10) matches design decision 3 and the proven task-3.2 recipe (the `-U sa -P` addition is required for authentication and consistent with 3.2's \"workflow's dummy SA password\"); the DSN at ci.yml:79 is the exact design shape; `-tags=integration -timeout 10m` sits inside `timeout-minutes: 20`. All four pinned tags (checkout v7.0.1, setup-go v7.1.0, upload-artifact v7.0.2, golangci-lint-action v9.3.0) resolve live with the inputs used; no `${{ }}` expressions appear; every job checks out before running git/go steps. I independently downloaded and ran **actionlint v1.7.12** (the same version the implementer claims) on the file: **exit 0, zero findings**. The only credential material anywhere is the design-sanctioned dummy `Strata-Ci-Dummy-2026` (meets SQL Server complexity policy); no real secrets. Style matches `openspec-reviews.yml`, which is untouched (non-goal honored); the other dirty files in `git status` belong to sibling tasks and are not in this diff. Two non-blocking notes: the implementer's \"81 lines\" claim is actually 80 (a report miscount, not a code issue), and the unquoted `go-version` works because `1.27.4` is not a valid YAML float, though setup-go's docs suggest single quotes.",
+      "task": "2.1 Add `.github/workflows/ci.yml` — triggers pull_request + push main + workflow_call; permissions contents: read; jobs: lint (setup-go 1.27.4 with keep-in-sync-with-mise.toml comment, golangci-lint-action), test (go build, go vet, go test -covermode=atomic -coverprofile=coverage.out, per-package + total coverage to step summary, coverage artifact upload), integration (SQL Server 2022 service container with sqlcmd health check + retries, STRATA_MSSQL_DSN, go test -tags=integration ./..., 20m timeout) per design decisions 2–3, 6–7; verify `actionlint` reports no findings.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "8309833c50f40a4a5ded183880a77845d6c371a4a511d0bad44e43ab0fbe08ee",
+      "checks": [
+        {
+          "command": "actionlint .github/workflows/ci.yml (v1.7.12, shellcheck v0.12.0 on PATH)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no findings — in-place formal check"
+        },
+        {
+          "command": "cmp /tmp/ci-draft.yml .github/workflows/ci.yml && tail -c 1 .github/workflows/ci.yml | od -An -c",
+          "exitCode": 0,
+          "engines": [],
+          "result": "repo file byte-identical to validated draft; ends in exactly one newline"
+        },
+        {
+          "command": "action.yml input verification at pinned tags (checkout@v7.0.1, setup-go@v7.1.0, upload-artifact@v7.0.2, golangci-lint-action@v9.3.0)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "every input used by ci.yml exists at its pinned tag"
+        }
+      ]
+    },
+    "2.2": {
+      "outcome": "no-findings",
+      "summary": "The diff snapshot's sha256 matches the contract (`3e66e100…`), contains exactly one `diff --git` header (new file `.github/workflows/release.yml`, 59 lines), and its extracted content is byte-identical to the on-disk file (`cmp` clean, single trailing newline, zero tabs). I ran `~/go/bin/actionlint` on the in-place file myself: **exit 0**, confirming the implementer's claim. Point-by-point: **Triggers** (:3–6) are `push` on `release/**` only — no pull_request, workflow_dispatch, main push, or path filters. **ci job** (:12–14) is a bare `uses: ./.github/workflows/ci.yml` with no `with:`/`secrets:` and no duplicated gate jobs; cross-file, `ci.yml:7` has a bare `workflow_call:` declaring no inputs or secrets, and `grep release ci.yml` returns nothing — its push trigger is `[main]` only, so a release-branch push runs CI exactly once via the call (design 1). **Permissions** (:8–9, :20–21): workflow-level `contents: read`, job-level `contents: write` only on `release`; `ci` inherits read; no step-level permissions anywhere (design 7's single-write-surface). **Version derivation** (:30–34): `${GITHUB_REF_NAME#release/}` strips correctly; the regex at :31 is anchored, unquoted-RHS/quoted-LHS (correct bash `[[ =~ ]]` form), and its class `[0-9A-Za-z.-]` makes the trailing `-`/`.` literals, so `v0.1.0-rc.1` (task 3.1/S5 dependency) and build metadata pass while `hotfix`, `1.2.3`, `v1.2`, `v1.2.3/feature` all fail with `::error::` + exit 1 (design 4). **Tag logic** (:29, :35–48): `set -euo pipefail` present; the three-way branch is sound — fetch failure (tag absent, incl. a zero-tag fresh repo) routes to create; `2>/dev/null` masks only messages and the branch keys off exit code alone (a transient network error routes to create, where `git push` then fails loudly — no silent misbehavior); `FETCH_HEAD^{commit}` dereferences annotated tags; reuse requires SHA equality with HEAD, mismatch is a loud `::error::` exit 1; `git tag` with no argument lands at HEAD; `id: version` (:27) matches the `steps.version.outputs.version` reference (:59) via `$GITHUB_OUTPUT` (:48). The reuse path is safe for goreleaser's `--exact-match` requirement because `fetch-depth: 0` (:25) fetches all tags per checkout's documented behavior (design 4 + Risks tag-contract). **Shell**: every `$version` interpolation quoted; refspec form `\"refs/tags/$version\"`; no `--force`, no destructive git; this is the same logic that passed shellcheck + five synthetic scenarios, confirmed verbatim in the landed block. **setup-go** (:49–51): 1.27.4 with the keep-in-sync comment; `mise.toml:2` pins `go = \"1.27.4\"`; identical to ci.yml's setup-go steps. **goreleaser step** (:52–59), verified LIVE: goreleaser-action tag `v7` exists (→ `a4f02ab`, same commit as v7.3.0); its `action.yml` declares both `version` and `args` inputs; goreleaser `v2.20.6` is a real published release (api.github.com, id 476672095, published 2026-12-10, not draft/prerelease); `actions/checkout@v7` and `actions/setup-go@v7` refs also confirmed. Only token is `GITHUB_TOKEN` (:58); no other secrets. **YAML/style** matches ci.yml and openspec-reviews.yml conventions. **Diff hygiene**: one new file only; no touches to ci.yml, openspec-reviews.yml, `.goreleaser.yaml`, `.golangci.yml`, or anything else. **First-push durability**: full clone, zero-tag repos take the clean create path, the tag push authenticates with the checkout-persisted GITHUB_TOKEN under the release job's `contents: write`; the called ci.yml declares its own `contents: read` and needs no write. **Prerelease consistency**: `.goreleaser.yaml:41–44` carries `release: prerelease: auto`; nothing in release.yml overrides it — `GORELEASER_CURRENT_TAG` only overrides the tag. Considered and dismissed (not findings): the regex tolerates leading-zero components (`v01.2.3`) — stricter semver enforcement isn't in the task text, every enumerated reject case passes the guard, and goreleaser parses semver itself downstream; absent `concurrency` groups and the em-dash in the error string are likewise outside task/design scope.",
+      "task": "2.2 Add `.github/workflows/release.yml` — trigger push `release/**` only; job `ci` calls `./.github/workflows/ci.yml`; job `release` (needs ci) checks out fetch-depth 0, derives the version from the branch name (strip `release/`, require semver `vX.Y.Z` else fail with a clear error), creates + pushes the tag at HEAD (reuse if already at HEAD, fail if at another commit), sets `GORELEASER_CURRENT_TAG`, sets up go 1.27.4, runs goreleaser-action `release --clean` with GITHUB_TOKEN and job-level permissions contents: write; verify `actionlint` reports no findings and that `ci.yml` carries no `release/**` trigger so a release push runs CI exactly once.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "3e66e1007c7396517d00a191c758b85107082e067f2c7f1634277ab0b8fb8fcf",
+      "checks": [
+        {
+          "command": "actionlint .github/workflows/release.yml (v1.7.12, shellcheck v0.12.0 on PATH)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "no findings — in-place formal check, independently re-run by reviewer"
+        },
+        {
+          "command": "cmp /tmp/release-draft.yml .github/workflows/release.yml && tail -c 1 .github/workflows/release.yml | od -An -c",
+          "exitCode": 0,
+          "engines": [],
+          "result": "repo file byte-identical to validated draft; ends in exactly one newline"
+        },
+        {
+          "command": "live pin verification: api.github.com tags/releases for goreleaser-action v7, goreleaser v2.20.6, checkout@v7, setup-go@v7 + action.yml input extraction + ~/go/bin/goreleaser --version",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all refs resolve; goreleaser-action action.yml declares version and args; local goreleaser 2.20.6 matches the pin"
+        },
+        {
+          "command": "tagstep semantic suite: 5 scenarios against synthetic bare-repo origin (fresh tag, reuse at HEAD, tag divergence, non-semver branch, prerelease v1.2.3-rc.1) + shellcheck v0.12.0",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all scenarios matched expectations; shellcheck clean"
+        }
+      ]
+    },
+    "1.3": {
+      "outcome": "no-findings",
+      "summary": "**Verified the diff at `local://strata-add-ci-release-pipeline-task-1.3.diff`** (sha256 `d3da66ff…` confirmed matching the contract) against task 1.3 and design decision 8. All twelve attack items pass. 1. **Unix verbatim** — `applylock_unix.go`'s body (lines 6–27, doc comment through `release`) is byte-identical to `HEAD:internal/cli/apply.go` lines 38–59: `diff` empty, sha256 `be60cf20…` equal on both extractions. All three error messages verbatim (\"cannot open apply lock %s\", \"apply already in flight for target %q\", \"cannot lock %s\"). The diff's base-tree `apply.go` blob equals HEAD's, and all seven worktree code files equal the diff's post-image blobs exactly. 2. **Build tags** — all four new files have `//go:build` on line 1, blank line, then `package cli`. `acquireApplyLock`/`release`/`openNoFollow` each defined exactly once per GOOS; the `windows`/`!windows` pair is mutually exclusive and exhaustive. 3. **apply.go surgery** — `syscall` import kept legitimately (`apply.go:79` `signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)`; `SIGINT` exists on Windows per GOROOT `types_windows.go:63`); zero remaining `errors.` usage; `applyLockPath` doc updated to \"platform lock\"; import block gofmt-sorted; callers (`apply.go:236,241`) and test/integration callers unchanged. 4. **Windows errno match holds** — against GOROOT 1.27.4: `syscall.CreateFile` signature (`syscall_windows.go:1542`) matches the call argument-for-argument; `createFile` (`zsyscall_windows.go:506`) returns `errnoErr(e1)` only when the handle is invalid; `errnoErr` (`zsyscall_windows.go`) special-cases only 0 and `ERROR_IO_PENDING`, so 32 passes through as `syscall.Errno(32)` and `errors.Is` matches by equality; the wrapper nils `err` only on a valid handle (swallowing `ERROR_ALREADY_EXISTS` — correct for `OPEN_ALWAYS` on an existing lock file). `ERROR_SHARING_VIOLATION` is indeed absent from stdlib syscall (grep-confirmed), so the `Errno(32)` literal + comment is accurate. Share-mode 0 gives real exclusion. 5. **Handle ownership** — `os.NewFile(uintptr(h), p)` takes ownership; `release()` is `f.Close()` only; no `CloseHandle` double-close; no leaks on the `UTF16PtrFromString`/`CreateFile` error paths. 6. **Windows append** — GOROOT `syscall_windows.go:387-396` maps `O_APPEND` without `O_TRUNC` to `FILE_APPEND_DATA` (GENERIC_WRITE stripped) and `:436-444` maps `O_CREAT`→`OPEN_ALWAYS` (never `CREATE_ALWAYS`); `O_TRUNC` ftruncates post-open. `openHistoryReal` appends without truncating on Windows; `writeTempReal`/`readRegularFile` map to sane behavior. 7. **O_NOFOLLOW swap** — `syscall.O_NOFOLLOW` appears exactly once in production code: the platform constant itself (`openflags_unix.go:9`); all three call sites use `openNoFollow`; Windows constant is `0` with a WHY comment matching decision 8's rationale. 8. **Tests** — `apply_test.go`/`history_test.go` blobs identical in both trees (untouched); cited assertions confirmed at `apply_test.go:364,384,455`; `go test ./internal/cli/ -count=1` → ok (0.080s). 9. **Hygiene** — exactly the 9 claimed files; decision 8 and task 1.3 text match the code on every claim (no x/sys in go.mod, no no-op lock, no O_EXCL locks, no runtime-verification overclaim — the Risks bullet explicitly says compile-verified only). 10. **Re-ran all claims** — `gofmt -l` clean; 6/6 `GOOS×GOARCH go build ./cmd/strata` (CGO_ENABLED=0) OK; `GOOS=windows go build ./...` OK; `go build && go vet && go test ./...` exit 0; `golangci-lint run` 0 issues. 11. Out-of-scope items (windows `go vet` on untagged flock test files; Windows runtime) are the documented limitations, not findings. 12. Repo-wide sweep found no other unix-only syscalls in production code; nothing threatens the release matrix or the first CI run.",
+      "task": "1.3 Make `./cmd/strata` cross-compile for all six release targets: build-tag split of the unix-only syscall usage — apply lock into `applylock_unix.go` (`!windows`, current flock code verbatim) and `applylock_windows.go` (`windows`, `syscall.CreateFile` share-mode 0 + `OPEN_ALWAYS`, ERROR_SHARING_VIOLATION → in-flight refusal, release via `os.File.Close`); `syscall.O_NOFOLLOW` into the `openNoFollow` platform constant (`0` on Windows with a WHY comment); preserve unix error messages and behavior byte-identical; verify `GOOS`×`GOARCH` `go build ./cmd/strata` for all six targets, unit gate green on linux, `gofmt`/`golangci-lint` clean.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "d3da66ffb7b9061221bf29e50fa87d6a8b325b639c95f7dc70bb0d147fd32c5d",
+      "checks": [
+        {
+          "command": "gofmt -l internal/cli/",
+          "exitCode": 0,
+          "engines": [],
+          "result": "clean — no unformatted files"
+        },
+        {
+          "command": "GOOS×GOARCH go build ./cmd/strata (linux/darwin/windows × amd64/arm64)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "6/6 targets build; reviewer independently re-ran all six"
+        },
+        {
+          "command": "GOOS=windows go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "full package tree compiles for windows"
+        },
+        {
+          "command": "diff <(git show HEAD:internal/cli/apply.go | sed -n 38,59p) <(applylock_unix.go lock block)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "unix lock code byte-identical to pre-change; reviewer confirmed sha256 be60cf20… equal on both extractions"
+        },
+        {
+          "command": "go build ./... && go vet ./... && go test ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "unit gate green on linux; reviewer re-ran cli tests: ok 0.080s"
+        },
+        {
+          "command": "~/go/bin/golangci-lint run (v2.16.0)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "0 issues"
+        }
+      ]
+    },
+    "3.1": {
+      "outcome": "no-findings",
+      "summary": "Task 3.1's proof ran end-to-end on a real local branch. Created temporary branch `release/v0.1.0-rc.1` from main (HEAD 83d8499; snapshot mode reads configs and sources from the worktree — the dirty tree carried over, per the revised task text), tagged HEAD `v0.1.0-rc.1`, and exported `GORELEASER_CURRENT_TAG=v0.1.0-rc.1` — the exact mechanism of release.yml's version job (design decision 4's tail: branch-derived version → tag → GORELEASER_CURRENT_TAG → goreleaser version). `goreleaser release --snapshot --clean` exited 0 (\"release succeeded after 1s\") and produced all six matrix archives — `strata_0.1.0-rc.1-SNAPSHOT-83d8499_{darwin,linux}_{amd64,arm64}.tar.gz` and `..._windows_{amd64,arm64}.zip` — with the version embedded in every archive name, `checksums.txt` covering all six (verified 6/6 OK via `sha256sum -c`), and the version recorded in `artifacts.json`. The first attempt of this task (before task 1.3) failed exactly at `windows_amd64` on the unix-only syscalls; after 1.3 all six targets cross-compile. Cleanup removed the temporary branch, tag, and `dist/`; the before/after tree snapshots are identical (`24f9fc5d67ef7349bdbd72854780bb1d943bbefb`), so the proof left no repo changes (empty diff, sha256 e3b0c442…).",
+      "task": "3.1 Prove branch versioning and the matrix: create temporary local branch `release/v0.1.0-rc.1` from main (snapshot mode tolerates the dirty worktree — verified; goreleaser reads configs and sources from the worktree, so no commit is needed), tag HEAD `v0.1.0-rc.1`, export `GORELEASER_CURRENT_TAG=v0.1.0-rc.1`, run `goreleaser release --snapshot --clean`, verify the version embeds `0.1.0-rc.1` and all six archives (darwin/linux/windows × amd64/arm64) plus checksums.txt are produced, then delete the temporary branch, tag, and generated `dist/`.",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "GORELEASER_CURRENT_TAG=v0.1.0-rc.1 goreleaser release --snapshot --clean (temporary branch release/v0.1.0-rc.1, tag v0.1.0-rc.1 at HEAD 83d8499)",
+          "exitCode": 0,
+          "engines": [],
+          "result": "release succeeded after 1s; snapshot version 0.1.0-rc.1-SNAPSHOT-83d8499"
+        },
+        {
+          "command": "ls dist/ | grep -c 0\\.1\\.0-rc\\.1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "6/6 archives: darwin/linux × amd64/arm64 tar.gz + windows × amd64/arm64 zip, each named strata_0.1.0-rc.1-SNAPSHOT-83d8499_<os>_<arch>"
+        },
+        {
+          "command": "sha256sum -c dist/checksums.txt",
+          "exitCode": 0,
+          "engines": [],
+          "result": "6/6 archives OK"
+        },
+        {
+          "command": "grep -c 0\\.1\\.0-rc\\.1 dist/artifacts.json",
+          "exitCode": 0,
+          "engines": [],
+          "result": "version embedded in artifacts metadata"
+        },
+        {
+          "command": "git checkout main && git branch -D release/v0.1.0-rc.1 && git tag -d v0.1.0-rc.1 && rm -rf dist",
+          "exitCode": 0,
+          "engines": [],
+          "result": "temporary branch, tag, and dist removed; back on main"
+        },
+        {
+          "command": "git diff 24f9fc5d67ef7349bdbd72854780bb1d943bbefb 24f9fc5d67ef7349bdbd72854780bb1d943bbefb",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — before/after trees identical; proof left no repo changes"
+        }
+      ]
+    },
+    "3.3": {
+      "outcome": "no-findings",
+      "summary": "Task 3.3's unit gate was verified green on the final tree (after all implementation tasks): `go build ./...`, `go vet ./...`, and `go test ./...` all pass (exit 0; cli 95.2%, desired 96.7%, engine 94.8%, plan 96.0%, publish 81.4%, sqlserver 75.3%), and `go tool cover -func` on the generated atomic profile reports the total **85.5%** — exactly the revised task text (the design-context 85.9% figure predates task-1.1's minimal lint corrections; task-1.3's platform-split statements are covered, so the total is unchanged). The profile was written to /tmp (no repo contamination); the before/after tree snapshots are identical (`b1fe8c2fada473e6e18c6085be04fb845e9283eb`), so the proof left no changes (empty diff, sha256 e3b0c442…). The reporting mechanics mirror ci.yml's test job: per-package lines from `go test` output (the `coverage: [0-9.]+%` summary pattern was verified against real output during the 2.1 review) and the total via `go tool cover -func | tail -1` — coverage is reported, not gated, per design decision 2.",
+      "task": "3.3 Verify the unit gate is green and coverage reporting works: `go build ./...`, `go vet ./...`, and `go test ./...` all pass, and `go tool cover -func` on a generated profile reports the measured 85.5% total (post task-1.1 lint corrections; the design-context 85.9% figure predates them).",
+      "specsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "diffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checks": [
+        {
+          "command": "go build ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "go vet ./...",
+          "exitCode": 0,
+          "engines": [],
+          "result": "ok"
+        },
+        {
+          "command": "go test ./... -covermode=atomic -coverprofile=/tmp/coverage-3.3b.out",
+          "exitCode": 0,
+          "engines": [],
+          "result": "all packages ok — cli 95.2%, desired 96.7%, engine 94.8%, plan 96.0%, publish 81.4%, sqlserver 75.3%"
+        },
+        {
+          "command": "go tool cover -func=/tmp/coverage-3.3b.out | tail -1",
+          "exitCode": 0,
+          "engines": [],
+          "result": "total: (statements) 85.5% — matches the task text"
+        },
+        {
+          "command": "git diff b1fe8c2fada473e6e18c6085be04fb845e9283eb b1fe8c2fada473e6e18c6085be04fb845e9283eb",
+          "exitCode": 0,
+          "engines": [],
+          "result": "empty — before/after trees identical; proof left no repo changes"
+        }
+      ]
+    }
+  }
+}

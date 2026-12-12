@@ -119,9 +119,10 @@ func reportError(err io.Writer, command, format string, args ...any) {
 var writeTemp = writeTempReal
 
 func writeTempReal(tmp, content string) error {
-	// O_NOFOLLOW: a symlink planted at the temp path is refused (ELOOP)
-	// rather than followed — the temp must never write outside its target.
-	fd, err := syscall.Open(tmp, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
+	// openNoFollow (O_NOFOLLOW on unix): a symlink planted at the temp path is
+	// refused (ELOOP) rather than followed — the temp must never write outside
+	// its target. Windows has no no-follow flag (see openflags_windows.go).
+	fd, err := syscall.Open(tmp, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_TRUNC|openNoFollow, 0o644)
 	if err != nil {
 		return err
 	}

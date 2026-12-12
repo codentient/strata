@@ -123,7 +123,7 @@ func (l *liveSQL) open(ctx context.Context) (*sql.DB, error) {
 	err = db.PingContext(ping)
 	cancel()
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("live SQL Server adapter: cannot connect to SQL Server: %w", err)
 	}
 	return db, nil
@@ -216,7 +216,7 @@ func (l *liveSQL) ReadMetadataVisibility(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var complete, denyFiltered int
 	err = db.QueryRowContext(ctx, `
@@ -270,13 +270,13 @@ func (l *liveSQL) ReadSchemas(ctx context.Context) ([]engine.SchemaRecord, error
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `SELECT s.name FROM sys.schemas s WHERE `+userSchemaFilter+` ORDER BY s.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.SchemaRecord
 	for rows.Next() {
 		var name string
@@ -293,7 +293,7 @@ func (l *liveSQL) ReadTables(ctx context.Context) ([]engine.TableRecord, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -315,7 +315,7 @@ ORDER BY s.name, t.name, i.index_id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type key struct{ schema, table string }
 	byKey := map[key]*engine.TableRecord{}
@@ -364,7 +364,7 @@ func (l *liveSQL) ReadColumns(ctx context.Context) ([]engine.ColumnRecord, error
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -395,7 +395,7 @@ ORDER BY s.name, t.name, c.column_id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []engine.ColumnRecord
 	for rows.Next() {
@@ -433,7 +433,7 @@ func (l *liveSQL) ReadIndexes(ctx context.Context) ([]engine.IndexRecord, error)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -466,7 +466,7 @@ ORDER BY s.name, t.name, i.name, ic.is_included_column, ic.key_ordinal, ic.index
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type indexKey struct{ schema, table, name string }
 	byKey := map[indexKey]*engine.IndexRecord{}
@@ -524,7 +524,7 @@ func (l *liveSQL) ReadConstraints(ctx context.Context) ([]engine.ConstraintRecor
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var out []engine.ConstraintRecord
 
@@ -578,7 +578,7 @@ ORDER BY s.name, t.name, k.name, ic.key_ordinal`)
 		}
 		rec.Columns = append(rec.Columns, columnName)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -647,7 +647,7 @@ ORDER BY s.name, t.name, f.name, fkc.constraint_column_id`)
 		rec.Columns = append(rec.Columns, parentColumn)
 		rec.ReferencedColumns = append(rec.ReferencedColumns, refColumn)
 	}
-	fkRows.Close()
+	_ = fkRows.Close()
 	if err := fkRows.Err(); err != nil {
 		return nil, err
 	}
@@ -696,7 +696,7 @@ ORDER BY s.name, t.name, c.name`)
 		}
 		out = append(out, rec)
 	}
-	chkRows.Close()
+	_ = chkRows.Close()
 	if err := chkRows.Err(); err != nil {
 		return nil, err
 	}
@@ -737,7 +737,7 @@ ORDER BY s.name, t.name, d.name`)
 		}
 		out = append(out, rec)
 	}
-	defRows.Close()
+	_ = defRows.Close()
 	if err := defRows.Err(); err != nil {
 		return nil, err
 	}
@@ -750,7 +750,7 @@ func (l *liveSQL) ReadTypes(ctx context.Context) ([]engine.TypeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// The alias's base is its underlying system type — type_name of the
 	// system_type_id, never of the alias's own user_type_id, which would
@@ -780,7 +780,7 @@ ORDER BY s.name, t.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.TypeRecord
 	for rows.Next() {
 		var schemaName, typeName, baseType string
@@ -807,7 +807,7 @@ func (l *liveSQL) ReadSequences(ctx context.Context) ([]engine.SequenceRecord, e
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// The data type is the sequence's full definition: the parameterized
 	// form the catalog's precision and scale render, so a declared
@@ -831,7 +831,7 @@ ORDER BY s.name, q.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.SequenceRecord
 	for rows.Next() {
 		var schemaName, name, dataType string
@@ -868,7 +868,7 @@ func (l *liveSQL) ReadSynonyms(ctx context.Context) ([]engine.SynonymRecord, err
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -881,7 +881,7 @@ ORDER BY s.name, sy.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.SynonymRecord
 	for rows.Next() {
 		var schemaName, name, base string
@@ -904,7 +904,7 @@ func (l *liveSQL) ReadViews(ctx context.Context) ([]engine.ViewRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -918,7 +918,7 @@ ORDER BY s.name, v.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type viewKey struct{ schema, name string }
 	byKey := map[viewKey]*engine.ViewRecord{}
 	var order []viewKey
@@ -934,10 +934,8 @@ ORDER BY s.name, v.name`)
 			return nil, fmt.Errorf("view %s.%s: definition not readable — the object is encrypted or the login lacks metadata visibility", schemaName, name)
 		}
 		k := viewKey{schemaName, name}
-		rec, ok := byKey[k]
-		if !ok {
-			rec = &engine.ViewRecord{Schema: schemaName, Name: name, Body: stripViewHeader(body.String)}
-			byKey[k] = rec
+		if _, ok := byKey[k]; !ok {
+			byKey[k] = &engine.ViewRecord{Schema: schemaName, Name: name, Body: stripViewHeader(body.String)}
 			order = append(order, k)
 		}
 	}
@@ -957,7 +955,7 @@ ORDER BY s.name, t.name, i.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer idxRows.Close()
+	defer func() { _ = idxRows.Close() }()
 	for idxRows.Next() {
 		var schemaName, viewName, indexName string
 		if err := idxRows.Scan(&schemaName, &viewName, &indexName); err != nil {
@@ -1071,9 +1069,10 @@ func stripViewHeader(def string) string {
 			if def[i] == '/' && i+1 < len(def) && def[i+1] == '*' {
 				i = skipBlockComment(def, i)
 			}
-			if def[i] == '(' {
+			switch def[i] {
+			case '(':
 				depth++
-			} else if def[i] == ')' {
+			case ')':
 				depth--
 			}
 			i++
@@ -1137,7 +1136,7 @@ func (l *liveSQL) ReadRoutines(ctx context.Context) ([]engine.RoutineRecord, err
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.QueryContext(ctx, `
 SELECT s.name AS schema_name,
@@ -1156,7 +1155,7 @@ ORDER BY s.name, o.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.RoutineRecord
 	var objectIDs []int
 	type routineMeta struct {
@@ -1245,12 +1244,12 @@ func objectsWithSignatures(ctx context.Context, db *sql.DB, objectIDs []int) (ma
 		for keyRows.Next() {
 			var tp []byte
 			if err := keyRows.Scan(&tp); err != nil {
-				keyRows.Close()
+				_ = keyRows.Close()
 				return nil, err
 			}
 			thumbprints = append(thumbprints, tp)
 		}
-		keyRows.Close()
+		_ = keyRows.Close()
 		if err := keyRows.Err(); err != nil {
 			return nil, err
 		}
@@ -1262,7 +1261,7 @@ func objectsWithSignatures(ctx context.Context, db *sql.DB, objectIDs []int) (ma
 			for sigRows.Next() {
 				var id int
 				if err := sigRows.Scan(&id); err != nil {
-					sigRows.Close()
+					_ = sigRows.Close()
 					return nil, err
 				}
 				for _, o := range objectIDs {
@@ -1271,7 +1270,7 @@ func objectsWithSignatures(ctx context.Context, db *sql.DB, objectIDs []int) (ma
 					}
 				}
 			}
-			sigRows.Close()
+			_ = sigRows.Close()
 			if err := sigRows.Err(); err != nil {
 				return nil, err
 			}
@@ -1293,7 +1292,7 @@ func (l *liveSQL) ReadTriggers(ctx context.Context) ([]engine.TriggerRecord, err
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// A DML trigger's parent is a table or a view — both joins are needed
 	// to attest the parent identity. The schema filter follows the
@@ -1321,7 +1320,7 @@ ORDER BY tr.parent_class_desc, tr.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.TriggerRecord
 	for rows.Next() {
 		var parentClassDesc, name string
@@ -1371,7 +1370,7 @@ func (l *liveSQL) ReadPartitionFunctions(ctx context.Context) ([]engine.Partitio
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// The snapshot attests the definition BODY alone (the form the planner
 	// parses), reconstructed from the facts the catalog attests: the
@@ -1388,7 +1387,7 @@ ORDER BY pf.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type pfFacts struct {
 		functionID    int
@@ -1412,7 +1411,7 @@ ORDER BY pf.name`)
 		byKey[functionID] = &pfFacts{functionID: functionID, name: name, typeDesc: typeDesc, boundaryRight: boundaryRight, fanout: fanout}
 		order = append(order, functionID)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -1434,12 +1433,12 @@ WHERE pf.function_id = %d`, functionID))
 		for schemaRows.Next() {
 			var consumerSchema string
 			if err := schemaRows.Scan(&consumerSchema); err != nil {
-				schemaRows.Close()
+				_ = schemaRows.Close()
 				return nil, err
 			}
 			consumerSchemas = append(consumerSchemas, consumerSchema)
 		}
-		schemaRows.Close()
+		_ = schemaRows.Close()
 		if err := schemaRows.Err(); err != nil {
 			return nil, err
 		}
@@ -1458,12 +1457,12 @@ ORDER BY boundary_id`, functionID))
 		for vRows.Next() {
 			var valueStr string
 			if err := vRows.Scan(&valueStr); err != nil {
-				vRows.Close()
+				_ = vRows.Close()
 				return nil, err
 			}
 			facts.values = append(facts.values, valueStr)
 		}
-		vRows.Close()
+		_ = vRows.Close()
 		if err := vRows.Err(); err != nil {
 			return nil, err
 		}
@@ -1543,7 +1542,7 @@ func (l *liveSQL) ReadPartitionSchemes(ctx context.Context) ([]engine.PartitionS
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// The schema of a partition scheme is not attested anywhere in the
 	// catalog (sys.partition_schemes carries name, data_space_id, type,
@@ -1561,7 +1560,7 @@ ORDER BY ps.name`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []engine.PartitionSchemeRecord
 	for rows.Next() {
 		var name, functionName string
@@ -1674,7 +1673,7 @@ func (l *liveSQL) ExecuteBatch(ctx context.Context, batch string) (engine.BatchC
 	if err != nil {
 		return engine.BatchUnknown, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

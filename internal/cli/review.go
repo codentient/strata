@@ -83,9 +83,9 @@ func confirmInteractiveWithSignals(in io.Reader, bound time.Duration, signals <-
 // stalled prompt, or a signal — refuses. The caller executes nothing when
 // the gate refuses.
 func reviewGate(art *publish.Artifact, artifactSHA256 string, yes bool, in io.Reader, out io.Writer) bool {
-	fmt.Fprintln(out, "apply: reviewing exact artifact")
+	_, _ = fmt.Fprintln(out, "apply: reviewing exact artifact")
 	printLine := func(label, value string) {
-		fmt.Fprintf(out, "  %-23s %s\n", label+":", value)
+		_, _ = fmt.Fprintf(out, "  %-23s %s\n", label+":", value)
 	}
 	printLine("engine", art.Engine)
 	printLine("target", art.Target)
@@ -95,23 +95,23 @@ func reviewGate(art *publish.Artifact, artifactSHA256 string, yes bool, in io.Re
 	printLine("snapshot sha256", art.SnapshotSHA256)
 	printLine("classification", art.Classification())
 	printLine("nonce", art.PublishedNonce)
-	fmt.Fprintln(out, "apply: payload:")
-	fmt.Fprintln(out, art.Payload)
-	fmt.Fprintln(out, "apply: change summary:")
+	_, _ = fmt.Fprintln(out, "apply: payload:")
+	_, _ = fmt.Fprintln(out, art.Payload)
+	_, _ = fmt.Fprintln(out, "apply: change summary:")
 	if len(art.Steps) == 0 && strings.TrimSpace(art.Summary) == "" {
-		fmt.Fprintln(out, "(empty plan)")
+		_, _ = fmt.Fprintln(out, "(empty plan)")
 	} else if strings.TrimSpace(art.Summary) == "" {
-		fmt.Fprintln(out, "(no change summary)")
+		_, _ = fmt.Fprintln(out, "(no change summary)")
 	} else {
-		fmt.Fprintln(out, art.Summary)
+		_, _ = fmt.Fprintln(out, art.Summary)
 	}
-	fmt.Fprintf(out, "apply: deltas (%d):\n", len(art.Steps))
+	_, _ = fmt.Fprintf(out, "apply: deltas (%d):\n", len(art.Steps))
 	for _, s := range art.Steps {
-		fmt.Fprintf(out, "  - %s (%s, %s) [%s]: %s\n", s.Object, s.Kind, s.Phase, s.Classification(), s.Reason)
+		_, _ = fmt.Fprintf(out, "  - %s (%s, %s) [%s]: %s\n", s.Object, s.Kind, s.Phase, s.Classification(), s.Reason)
 	}
 	if yes {
 		return true
 	}
-	fmt.Fprint(out, "apply: confirm this plan? [y/N] ")
+	_, _ = fmt.Fprint(out, "apply: confirm this plan? [y/N] ")
 	return confirmInteractive(in, reviewBound)
 }

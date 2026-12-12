@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +22,7 @@ import (
 const applyLockPrefix = ".strata.apply-"
 
 // applyLockPath returns the path of the exclusive lock file for (dir, target).
-// The file is an anchor for flock; its content carries nothing.
+// The file is an anchor for the platform lock; its content carries nothing.
 func applyLockPath(dir, target string) string {
 	sum := publish.HashBytes([]byte(target))
 	return filepath.Join(dir, applyLockPrefix+sum[:16]+".lock")
@@ -33,29 +32,6 @@ func applyLockPath(dir, target string) string {
 // lock spans the eligibility checks.
 type applyLock struct {
 	f *os.File
-}
-
-// acquireApplyLock takes the exclusive lock for (dir, target) without
-// waiting — a held lock is reported, not waited out.
-func acquireApplyLock(dir, target string) (*applyLock, error) {
-	p := applyLockPath(dir, target)
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("cannot open apply lock %s: %w", p, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("apply already in flight for target %q", target)
-		}
-		return nil, fmt.Errorf("cannot lock %s: %w", p, err)
-	}
-	return &applyLock{f: f}, nil
-}
-
-func (l *applyLock) release() {
-	_ = syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
-	_ = l.f.Close()
 }
 
 // validateArtifactShape rejects a parsed artifact that is structurally

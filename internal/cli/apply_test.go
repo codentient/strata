@@ -378,7 +378,7 @@ func TestApplyGatePassesAndReleasesTheLock(t *testing.T) {
 	// The lock is released by the command — the second run is not refused
 	// by the lock. It is refused by the consumption gate instead: the
 	// approved payload was executed and recorded as success.
-	code, out, errOut = applyIn(t, dir, "localhost", "--yes")
+	code, _, errOut = applyIn(t, dir, "localhost", "--yes")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errOut, "consumed artifact")
 	assert.NotContains(t, errOut, "in flight")

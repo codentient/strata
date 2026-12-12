@@ -294,9 +294,7 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				// The declared kind drives the graph and the step's ObjectRef;
 				// the live kind still drives the DROP — a kind drift restores
 				// the declared function from a live procedure.
-				declaredName := r.Name
-				declaredSchema := declaredSchemaOf(r.Schema, defaultSchema)
-				declaredKind := liveKind
+				var declaredName, declaredSchema, declaredKind string
 				if obj.pDecl != nil {
 					declaredName = obj.pDecl.Name
 					declaredSchema = declaredSchemaOf(obj.pDecl.Schema, defaultSchema)
@@ -349,8 +347,7 @@ func Render(doc *desired.Document, snap *engine.Snapshot, deltas []sqlserver.Del
 				// drift — so match on the declared counterpart. The matched
 				// ref kind is the declared counterpart's kind; a double
 				// declaration of the same name is refused below.
-				declaredName := t.Name
-				declaredSchema := ""
+				var declaredName, declaredSchema string
 				if obj.tDecl != nil {
 					declaredName = obj.tDecl.Name
 					declaredSchema = declaredSchemaOf(obj.tDecl.Schema, defaultSchema)

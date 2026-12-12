@@ -43,13 +43,14 @@ var (
 	nonce        = publish.FreshNonce
 )
 
-// openHistoryReal opens the history file in append mode with O_NOFOLLOW —
+// openHistoryReal opens the history file in append mode with openNoFollow —
 // a symlink planted at the history path is refused (ELOOP) rather than
-// followed to an unrelated file.
+// followed to an unrelated file (Windows: no no-follow flag; see
+// openflags_windows.go).
 func openHistoryReal(path string, flag int, perm os.FileMode) (historyFile, error) {
-	// O_APPEND was requested at the call site; O_NOFOLLOW is enforced here
+	// O_APPEND was requested at the call site; openNoFollow is enforced here
 	// regardless of the caller's requested flags.
-	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NOFOLLOW, 0o644)
+	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|openNoFollow, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -277,11 +278,11 @@ func removeTempIfRegular(tmp string) error {
 	return removeFile(tmp)
 }
 
-// readRegularFile reads a regular file, refusing symlinks (O_NOFOLLOW) at
-// the open — the artifact/history files must never be followed to an
-// unrelated path.
+// readRegularFile reads a regular file, refusing symlinks (openNoFollow,
+// O_NOFOLLOW on unix) at the open — the artifact/history files must never be
+// followed to an unrelated path.
 func readRegularFile(path string) ([]byte, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|openNoFollow, 0)
 	if err != nil {
 		return nil, err
 	}

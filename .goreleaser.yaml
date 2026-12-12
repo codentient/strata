@@ -1,0 +1,44 @@
+# goreleaser v2 configuration for strata.
+# Versioning: goreleaser v2 takes the version from the current git tag
+# (version_templates was removed). The release workflow derives it from the
+# release branch name (release/v1.2.3 -> v1.2.3), applies the tag to the
+# branch HEAD, and exports GORELEASER_CURRENT_TAG — see design.md decision 4.
+version: 2
+
+project_name: strata
+
+builds:
+  - id: strata
+    main: ./cmd/strata
+    binary: strata
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: strata
+    ids:
+      - strata
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  # auto: mark the GitHub Release as a prerelease when the version carries a
+  # prerelease component (e.g. release/v1.2.3-rc1 -> v1.2.3-rc1).
+  prerelease: auto

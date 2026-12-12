@@ -110,7 +110,6 @@ func parsePartitionFunction(text string) (schema, name, body string, ok bool) {
 				depth--
 				if depth == 0 {
 					end = paren + i + 1
-					break
 				}
 			}
 			if end >= 0 {

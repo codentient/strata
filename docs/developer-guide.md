@@ -47,6 +47,12 @@ specs.
   `ApplyRecord`, `ValidateHistoryBytes`/`ParseHistoryRecords`).
 - `openspec/` — the OpenSpec change artifacts (proposal, delta specs, design,
   tasks, reviews) and the review gate (`review.mjs`).
+- `.github/workflows/` — CI (`ci.yml`: lint, unit tests with coverage
+  reporting, integration against a real SQL Server 2022 container) and
+  release (`release.yml`: on `release/**` pushes — runs CI once as the
+  gate, tags HEAD, publishes goreleaser archives).
+- `.golangci.yml`, `.goreleaser.yaml` — the lint and release configs (v2
+  schemas; tool versions pinned in the workflows, in sync with `mise.toml`).
 
 ## Contracts
 
@@ -105,12 +111,19 @@ Plan → apply → archive, per `.omp/commands/strata-openspec.md`:
 ## Toolchain and testing
 
 Go (see `mise.toml`); testify (`require` for fatal assertions, `assert` for
-non-fatal); table-driven tests; `go test ./...`. Unit suites cover the
+non-fatal); table-driven tests; `go test ./...` — on unix (the flock-based
+lock tests are unix-only; Windows support is compile-verified for the
+binary). Lint: `golangci-lint` against `.golangci.yml`. Unit suites cover the
 desired-state parser, validator, planner, publisher, and CLI. Integration is
 verified against a live SQL Server instance (`docker strata-mssql`) with
 `go test -tags=integration ./...` against dedicated created-empty databases:
 the full workflow, drift/no-drift cycles, and the end-to-end fidelity
-workflow and refusal evidence. Plain `go test ./...` stays offline.
+workflow and refusal evidence. Plain `go test ./...` stays offline. CI
+(`.github/workflows/ci.yml`) runs build, vet, lint, unit tests with coverage
+reported (not gated), and the integration suite against a real SQL Server
+2022 container. Releases: pushing a `release/vX.Y.Z` branch runs CI once,
+tags HEAD, and publishes goreleaser archives (darwin/linux/windows ×
+amd64/arm64) to a GitHub Release; a `-rc` version marks a prerelease.
 
 ## What's missing / to complete
 
