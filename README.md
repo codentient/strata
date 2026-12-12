@@ -37,3 +37,11 @@ source of truth once a change is archived.
   check a database.
 - [Developer guide](docs/developer-guide.md) — repository layout, the engine
   registry seam, build/test/coverage expectations, and the OpenSpec review gates.
+
+## License
+
+Strata is source-available, not open source. It is licensed under the Apache
+License 2.0 with the Commons Clause: you may use, modify, and redistribute it,
+but you may not Sell it — which includes offering a product or service whose
+value derives, entirely or substantially, from Strata's functionality for a fee
+or other consideration. See [LICENSE](LICENSE) for the full terms.
